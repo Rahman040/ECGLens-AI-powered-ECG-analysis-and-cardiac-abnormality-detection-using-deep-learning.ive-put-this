@@ -61,7 +61,7 @@ export interface Finding {
   clinicalTerm: string;
   plainLanguage: string;
   severity: SeverityLevel;
-  confidence: number; // 0-100
+  confidence: number | null; // 0-100 for scored findings
   affectedLeads: string[];
   details?: string;
 }
@@ -69,6 +69,8 @@ export interface Finding {
 /* ── Analysis Result ─────────────────────────────────── */
 export interface AnalysisResult {
   id: string;
+  recordId?: number;
+  provenance?: string;
   timestamp: string;
   patient: PatientMetadata;
   waveform: WaveformData;

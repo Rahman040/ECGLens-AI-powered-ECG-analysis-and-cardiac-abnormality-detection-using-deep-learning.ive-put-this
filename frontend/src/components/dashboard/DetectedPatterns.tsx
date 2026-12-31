@@ -112,8 +112,7 @@ export default function DetectedPatterns({ findings, isLoading }: DetectedPatter
                   ))}
                 </div>
 
-                {/* Confidence */}
-                <div className="flex items-center gap-1.5">
+                {finding.confidence != null && <div className="flex items-center gap-1.5">
                   <div className="w-12 h-1 bg-surface rounded-full overflow-hidden">
                     <div
                       className="h-full bg-primary rounded-full animate-fill-bar"
@@ -121,7 +120,7 @@ export default function DetectedPatterns({ findings, isLoading }: DetectedPatter
                     />
                   </div>
                   <MonoValue value={`${finding.confidence}%`} size="sm" className="text-text-tertiary !text-[10px]" />
-                </div>
+                </div>}
               </div>
             </div>
           ))}

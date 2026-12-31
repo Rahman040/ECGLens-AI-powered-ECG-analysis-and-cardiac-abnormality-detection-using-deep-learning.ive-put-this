@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Users, Search, Filter, AlertTriangle, ArrowLeft, Heart, Clock, Download, FileText } from 'lucide-react';
+import { downloadReport } from '@/lib/download-report';
+import { Users, Search, AlertTriangle, ArrowLeft, Heart, FileText } from 'lucide-react';
 import {
   ResponsiveContainer,
   LineChart,
@@ -22,9 +23,10 @@ interface Patient {
 }
 
 interface TimelineItem {
-  recordId: string;
+  recordId: number;
   filename: string;
   date: string;
+  provenance?: string;
   status: string;
   severity: string;
   heartRate: number | null;
@@ -38,6 +40,7 @@ export default function PatientsPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [isTimelineLoading, setIsTimelineLoading] = useState(false);
+  const [timelineError, setTimelineError] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -70,6 +73,7 @@ export default function PatientsPage() {
 
   const handleSelectPatient = async (patient: Patient) => {
     setSelectedPatient(patient);
+    setTimelineError('');
     setIsTimelineLoading(true);
     setTimeline([]);
 
@@ -90,7 +94,7 @@ export default function PatientsPage() {
       const data = await response.json();
       setTimeline(data.timeline);
     } catch (err: unknown) {
-      console.error(err);
+      setTimelineError(err instanceof Error ? err.message : 'Failed to load patient timeline data.');
     } finally {
       setIsTimelineLoading(false);
     }
@@ -101,25 +105,9 @@ export default function PatientsPage() {
     setTimeline([]);
   };
 
-  const handleDownloadPDF = (recordId: string, patientRef: string) => {
-    const token = localStorage.getItem('token');
-    const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
-    window.open(`${apiBase}/api/ecg/report/pdf/${recordId}?token=${token}`, '_blank');
-    
-    // Fallback: standard fetch attachment trigger
-    fetch(`${apiBase}/api/ecg/report/pdf/${recordId}`, {
-      headers: { 'Authorization': `Bearer ${token}` }
-    })
-    .then(resp => resp.blob())
-    .then(blob => {
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `Report_${patientRef}_${recordId}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-    });
+  const handleDownloadPDF = (recordId: number, patientRef: string) => {
+    setTimelineError('');
+    downloadReport(recordId, 'pdf', patientRef).catch((err: Error) => setTimelineError(err.message));
   };
 
   // Filter patients based on query
@@ -160,6 +148,7 @@ export default function PatientsPage() {
           {/* PATIENT HISTORY DETAIL VIEW */}
           {selectedPatient ? (
             <div className="space-y-6">
+              {timelineError && <p role="alert" className="text-sm text-red-600">{timelineError}</p>}
               {/* Patient details card */}
               <div className="bg-white border border-border rounded-xl p-5 shadow-sm grid grid-cols-2 md:grid-cols-4 gap-4">
                 <div>
@@ -184,15 +173,14 @@ export default function PatientsPage() {
               {timeline.length > 0 && (
                 <div className="bg-white border border-border rounded-xl p-5 shadow-sm">
                   <h3 className="text-xs font-semibold text-text-secondary uppercase tracking-wider mb-4">
-                    Clinical Heart Rate Telemetry Trend (BPM)
+                    Heart rate trend (BPM) · legacy values unverified
                   </h3>
                   <div style={{ width: '100%', height: 200 }}>
                     <ResponsiveContainer>
                       <LineChart
-                        data={[...timeline].reverse().map((t, idx) => ({
-                          index: idx + 1,
-                          date: new Date(t.date).toLocaleDateString(),
-                          rate: t.heartRate || 0
+                        data={[...timeline].reverse().map(t => ({
+                          date: new Date(t.date).toLocaleString(),
+                          rate: t.heartRate
                         }))}
                       >
                         <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E5E7EB" />
@@ -234,7 +222,7 @@ export default function PatientsPage() {
                       <tr>
                         <th className="px-6 py-3 font-medium">Record ID</th>
                         <th className="px-6 py-3 font-medium">Filename</th>
-                        <th className="px-6 py-3 font-medium">Date Analyzed</th>
+                        <th className="px-6 py-3 font-medium">Analysis or upload date</th>
                         <th className="px-6 py-3 font-medium">Heart Rate</th>
                         <th className="px-6 py-3 font-medium">Severity</th>
                         <th className="px-6 py-3 font-medium text-right">Actions</th>
@@ -262,11 +250,12 @@ export default function PatientsPage() {
                               item.severity === 'abnormal' ? 'bg-red-100 text-red-700' :
                               'bg-amber-100 text-amber-700'
                             }`}>
-                              {item.severity}
+                              {item.severity}{item.provenance?.startsWith('Legacy') && ' (legacy)'}
                             </span>
                           </td>
                           <td className="px-6 py-4 flex justify-end gap-2">
                             <button
+                              disabled={item.status !== 'complete'}
                               onClick={() => handleDownloadPDF(item.recordId, selectedPatient.referenceId)}
                               className="p-1.5 text-text-tertiary hover:text-primary transition-colors bg-white border border-border rounded shadow-sm cursor-pointer" 
                               title="Download Report PDF"

@@ -1,15 +1,19 @@
 'use client';
 
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import Sidebar from './Sidebar';
+
+function subscribe(refresh: () => void) {
+  window.addEventListener('storage', refresh);
+  return () => window.removeEventListener('storage', refresh);
+}
 
 export default function AuthWrapper({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  // Start as null = "not yet checked"
-  const [authChecked, setAuthChecked] = useState(false);
-  const [hasToken, setHasToken] = useState(false);
+  const hasToken = useSyncExternalStore(subscribe, () => !!localStorage.getItem('token'), () => null);
+  const authChecked = hasToken !== null;
 
   useEffect(() => {
     const token = localStorage.getItem('token');
@@ -23,9 +27,8 @@ export default function AuthWrapper({ children }: { children: React.ReactNode })
       router.replace('/');
     }
 
-    setHasToken(!!token);
-    setAuthChecked(true);
-  }, [pathname, router]);
+
+  }, [pathname, router, hasToken]);
 
   const isLoginPage = pathname === '/login';
 

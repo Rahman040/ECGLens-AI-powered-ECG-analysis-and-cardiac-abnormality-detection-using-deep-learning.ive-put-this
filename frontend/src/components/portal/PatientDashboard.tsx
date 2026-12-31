@@ -3,11 +3,14 @@
 import { useState, useEffect } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { UploadCloud, FileText, ArrowRight, ShieldCheck, Clock, CheckCircle, AlertCircle, FileSpreadsheet, Image as ImageIcon } from 'lucide-react';
+import { downloadReport } from '@/lib/download-report';
 import SeverityBadge from '../ui/SeverityBadge';
 
 interface RecordItem {
   id: number;
   filename: string;
+  patientRef: string;
+  provenance?: string;
   createdAt: string;
   status: string;
   category: string;
@@ -43,14 +46,14 @@ export default function PatientDashboard({ onViewResult }: PatientDashboardProps
   };
 
   useEffect(() => {
-    fetchHistory();
+    void Promise.resolve().then(fetchHistory);
   }, []);
 
   // Poll status of active analysis
   useEffect(() => {
     if (!activeAnalysisId) return;
 
-    let intervalId: NodeJS.Timeout;
+
 
     const checkStatus = async () => {
       try {
@@ -60,12 +63,13 @@ export default function PatientDashboard({ onViewResult }: PatientDashboardProps
           headers: { 'Authorization': `Bearer ${token}` }
         });
 
+        if (!response.ok) throw new Error('Status unavailable. Sign in again.');
         if (response.ok) {
           const record = await response.json();
           setActiveStatus(record.status);
           if (record.status === 'complete' || record.status === 'failed') {
             setActiveAnalysisId(null);
-            fetchHistory();
+            void Promise.resolve().then(fetchHistory);
             if (record.status === 'complete') {
               onViewResult(record.id.toString());
             } else {
@@ -74,11 +78,12 @@ export default function PatientDashboard({ onViewResult }: PatientDashboardProps
           }
         }
       } catch (err) {
-        console.error('Error checking analysis status', err);
+        setActiveAnalysisId(null);
+        setError(err instanceof Error ? err.message : 'Status unavailable.');
       }
     };
 
-    intervalId = setInterval(checkStatus, 1500);
+    const intervalId = setInterval(checkStatus, 1500);
     return () => clearInterval(intervalId);
   }, [activeAnalysisId, onViewResult]);
 
@@ -141,12 +146,9 @@ export default function PatientDashboard({ onViewResult }: PatientDashboardProps
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
     maxFiles: 1,
-    accept: {
-      'text/csv': ['.csv'],
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
-      'image/jpeg': ['.jpg', '.jpeg'],
-      'image/png': ['.png']
-    }
+    disabled: isLoading,
+    accept: { 'text/csv': ['.csv'] },
+    onDropRejected: () => setError('Choose a single digital ECG CSV.'),
   });
 
   const getCategoryIcon = (category: string) => {
@@ -163,7 +165,7 @@ export default function PatientDashboard({ onViewResult }: PatientDashboardProps
         <div className="relative z-10 space-y-2">
           <h2 className="text-xl font-bold">Welcome to Your Personal ECG Workspace</h2>
           <p className="text-xs text-teal-100 max-w-xl">
-            Upload your personal ECG records to check for heart rhythm abnormalities. Our HIPAA-compliant secure analyzer uses signal processing and deep learning model fallback to generate accurate evaluations.
+            Academic prototype. Use de-identified ECG samples only. Results are experimental.
           </p>
         </div>
         <div className="absolute right-6 bottom-0 w-24 h-24 text-teal-500/20 pointer-events-none">
@@ -207,7 +209,7 @@ export default function PatientDashboard({ onViewResult }: PatientDashboardProps
                   <p className="text-[10px] text-text-tertiary">or click to browse local files</p>
                 </div>
                 <span className="text-[9px] text-text-tertiary bg-surface px-2.5 py-1 rounded border border-border">
-                  Supports: CSV, XLSX, PNG, JPG, JPEG
+                  CSV only · MLII, II or ECG · sampling_rate in Hz, otherwise assumes 360 Hz
                 </span>
               </div>
             )}
@@ -261,7 +263,7 @@ export default function PatientDashboard({ onViewResult }: PatientDashboardProps
                       <th className="p-4">Category</th>
                       <th className="p-4">Date Uploaded</th>
                       <th className="p-4">Status</th>
-                      <th className="p-4">Risk Severity</th>
+                      <th className="p-4">Rule category</th>
                       <th className="p-4 text-right">Actions</th>
                     </tr>
                   </thead>
@@ -269,7 +271,7 @@ export default function PatientDashboard({ onViewResult }: PatientDashboardProps
                     {records.map((r) => (
                       <tr key={r.id} className="hover:bg-surface/10 text-xs text-text-secondary transition-colors">
                         <td className="p-4 font-semibold text-text-primary max-w-[150px] truncate" title={r.filename}>
-                          {r.filename}
+                          {r.provenance?.startsWith('Legacy') && 'Legacy · '}{r.filename}
                         </td>
                         <td className="p-4 flex items-center gap-1.5 uppercase font-semibold font-mono text-[10px]">
                           {getCategoryIcon(r.category)}
@@ -298,13 +300,16 @@ export default function PatientDashboard({ onViewResult }: PatientDashboardProps
                         </td>
                         <td className="p-4 text-right">
                           {r.status === 'complete' && (
+                            <><button className="text-primary font-semibold" onClick={() =>
+                              downloadReport(r.id, 'pdf', r.patientRef).catch(e => setError(e.message))
+                            }>Download PDF</button>
                             <button
                               onClick={() => onViewResult(r.id.toString())}
                               className="text-teal-600 hover:text-teal-700 font-semibold flex items-center gap-1 ml-auto cursor-pointer"
                             >
                               View Results
                               <ArrowRight className="w-3.5 h-3.5" />
-                            </button>
+                            </button></>
                           )}
                         </td>
                       </tr>

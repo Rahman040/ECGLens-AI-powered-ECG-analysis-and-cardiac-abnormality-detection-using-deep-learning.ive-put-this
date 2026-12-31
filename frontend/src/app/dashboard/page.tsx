@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { LayoutDashboard, TrendingUp, AlertTriangle, Activity, Clock, CheckCircle } from 'lucide-react';
+import { LayoutDashboard, AlertTriangle, Activity, Clock, CheckCircle } from 'lucide-react';
 import {
   ResponsiveContainer,
   BarChart,
@@ -20,6 +20,8 @@ interface StatsData {
   pendingAnalyses: number;
   completedAnalyses: number;
   criticalCases: number;
+  failedAnalyses: number;
+  severityDistribution: Record<string, number>;
   recentUploads: {
     id: string;
     filename: string;
@@ -29,17 +31,19 @@ interface StatsData {
   }[];
 }
 
-const COLORS = ['#10b981', '#f59e0b', '#ef4444'];
+
 
 export default function DashboardPage() {
   const [stats, setStats] = useState<StatsData | null>(null);
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   
-  const [ptbxlMetrics, setPtbxlMetrics] = useState<any>(null);
-  const [ptbxlLoading, setPtbxlLoading] = useState(false);
-  const [ptbxlError, setPtbxlError] = useState('');
-  const [imageToken, setImageToken] = useState(Date.now());
+  const [ptbxlMetrics, setPtbxlMetrics] = useState<{
+    overallAccuracy: number | null;
+    totalTestRecords: number;
+    confusionMatrix: number[][];
+    perClassMetrics: Record<string, {className:string; precision:number; recall:number; f1Score:number; support:number}>;
+  } | null>(null);
 
   const fetchPtbxlMetrics = async () => {
     try {
@@ -56,32 +60,6 @@ export default function DashboardPage() {
       }
     } catch (err) {
       console.error('Failed to fetch PTB-XL metrics:', err);
-    }
-  };
-
-  const handleRunPtbxlEvaluation = async () => {
-    setPtbxlLoading(true);
-    setPtbxlError('');
-    try {
-      const token = localStorage.getItem('token');
-      const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
-      const response = await fetch(`${apiBase}/api/ptbxl/evaluate`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      });
-      if (!response.ok) {
-        const errData = await response.json();
-        throw new Error(errData.error || 'Evaluation request failed.');
-      }
-      const data = await response.json();
-      setPtbxlMetrics(data);
-      setImageToken(Date.now());
-    } catch (err: any) {
-      setPtbxlError(err.message || 'An error occurred during PTB-XL evaluation.');
-    } finally {
-      setPtbxlLoading(false);
     }
   };
 
@@ -111,7 +89,7 @@ export default function DashboardPage() {
     };
 
     fetchStats();
-    fetchPtbxlMetrics();
+    void Promise.resolve().then(fetchPtbxlMetrics);
   }, []);
 
   if (isLoading) {
@@ -141,19 +119,17 @@ export default function DashboardPage() {
     { label: 'Total Uploaded ECGs', value: stats.totalECGs, icon: Activity, color: 'text-primary', bg: 'bg-primary/5' },
     { label: 'Pending Queue', value: stats.pendingAnalyses, icon: Clock, color: 'text-amber-500', bg: 'bg-amber-500/5' },
     { label: 'Completed Analyses', value: stats.completedAnalyses, icon: CheckCircle, color: 'text-green-500', bg: 'bg-green-500/5' },
-    { label: 'Critical Cases Detected', value: stats.criticalCases, icon: AlertTriangle, color: 'text-red-500', bg: 'bg-red-500/5' },
+    { label: 'Abnormal rule flags', value: stats.criticalCases, icon: AlertTriangle, color: 'text-red-500', bg: 'bg-red-500/5' },
   ];
 
   // Prepare chart data
   const statusData = [
     { name: 'Completed', value: stats.completedAnalyses },
     { name: 'Pending', value: stats.pendingAnalyses },
+    { name: 'Failed', value: stats.failedAnalyses },
   ];
 
-  const breakdownData = [
-    { name: 'Normal', count: Math.max(0, stats.completedAnalyses - stats.criticalCases) },
-    { name: 'Critical/Abnormal', count: stats.criticalCases },
-  ];
+  const breakdownData = Object.entries(stats.severityDistribution).map(([name, count]) => ({name, count}));
 
   return (
     <div className="flex-1 flex flex-col bg-background">
@@ -209,7 +185,7 @@ export default function DashboardPage() {
             {/* Severity Chart */}
             <div className="bg-white border border-border rounded-xl p-5 shadow-sm flex flex-col h-[320px]">
               <h2 className="text-xs font-semibold text-text-secondary uppercase tracking-wider mb-4">
-                Diagnostic Severity Split
+                Rule categories · includes unverified legacy results
               </h2>
               <div className="flex-1 flex items-center justify-center">
                 <ResponsiveContainer width="100%" height="100%">
@@ -224,8 +200,9 @@ export default function DashboardPage() {
                       fill="#2563eb"
                       label={({ name, percent }) => `${name} ${((percent ?? 0) * 100).toFixed(0)}%`}
                     >
-                      <Cell fill="#10b981" />
-                      <Cell fill="#ef4444" />
+                      {breakdownData.map(({name}) => <Cell key={name} fill={({
+                        normal:'#10b981', abnormal:'#ef4444', borderline:'#f59e0b'
+                      } as Record<string,string>)[name] ?? '#94a3b8'} />)}
                     </Pie>
                     <Tooltip />
                     <Legend verticalAlign="bottom" height={36} />
@@ -289,42 +266,18 @@ export default function DashboardPage() {
             <div className="px-5 py-4 border-b border-border bg-surface/50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div>
                 <h3 className="text-xs font-semibold text-text-secondary uppercase tracking-wider">
-                  PTB-XL External Test Set Evaluation
+                  PTB-XL · historical experiment
                 </h3>
-                <p className="text-xs text-text-tertiary mt-1">
-                  Validate the trained CNN-LSTM network against the PhysioNet PTB-XL ECG database (v1.0.3)
-                </p>
+                <p className="text-xs mt-2">Recording labels were assigned to windows. Patients could overlap across splits and the test set was used for validation. These results cannot verify the current model. Online evaluation is disabled because it launched training.</p>
               </div>
-              <button
-                onClick={handleRunPtbxlEvaluation}
-                disabled={ptbxlLoading}
-                className="px-4 py-2 text-xs font-semibold text-white rounded-lg bg-primary hover:bg-primary/90 transition-all disabled:opacity-50 flex items-center gap-2 self-start sm:self-auto"
-              >
-                {ptbxlLoading ? (
-                  <>
-                    <div className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent" />
-                    Running Evaluation...
-                  </>
-                ) : (
-                  'Run PTB-XL Evaluation'
-                )}
-              </button>
             </div>
-
             <div className="p-6 space-y-6">
-              {ptbxlError && (
-                <div className="p-4 bg-red-50 border border-red-200 text-red-700 text-xs rounded-lg flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 text-red-500 flex-shrink-0" />
-                  <span>{ptbxlError}</span>
-                </div>
-              )}
-
               <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                 {/* Description & Overview */}
                 <div className="md:col-span-2 space-y-4">
                   <div className="grid grid-cols-2 gap-4">
                     <div className="p-4 bg-surface rounded-lg border border-border/50">
-                      <div className="text-xs text-text-tertiary uppercase font-medium">Dataset Overall Accuracy</div>
+                      <div className="text-xs text-text-tertiary uppercase font-medium">Proxy label agreement</div>
                       <div className="text-xl font-bold text-text-primary mt-1">
                         {ptbxlMetrics?.overallAccuracy !== null && ptbxlMetrics?.overallAccuracy !== undefined
                           ? `${(ptbxlMetrics.overallAccuracy * 100).toFixed(1)}%`
@@ -334,7 +287,7 @@ export default function DashboardPage() {
                     <div className="p-4 bg-surface rounded-lg border border-border/50">
                       <div className="text-xs text-text-tertiary uppercase font-medium">Evaluated Samples</div>
                       <div className="text-xl font-bold text-text-primary mt-1">
-                        {ptbxlMetrics?.totalTestRecords || 0} Records (50 Heartbeats)
+                        {ptbxlMetrics?.totalTestRecords || 0} beat windows
                       </div>
                     </div>
                   </div>
@@ -353,7 +306,7 @@ export default function DashboardPage() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-border">
-                          {Object.entries(ptbxlMetrics.perClassMetrics).map(([code, c]: [string, any]) => (
+                          {Object.entries(ptbxlMetrics.perClassMetrics).map(([code, c]) => (
                             <tr key={code} className="hover:bg-surface/20">
                               <td className="px-4 py-3 font-semibold text-text-primary">{code} ({c.className})</td>
                               <td className="px-4 py-3 text-right font-mono text-text-secondary">{(c.precision * 100).toFixed(1)}%</td>
@@ -367,44 +320,17 @@ export default function DashboardPage() {
                     </div>
                   ) : (
                     <div className="p-10 border border-dashed border-border rounded-lg text-center text-text-tertiary">
-                      Click the button above to run model evaluation on PTB-XL database.
+                      Historical metrics unavailable.
                     </div>
                   )}
                 </div>
 
-                {/* Confusion Matrix Section */}
-                <div className="bg-surface rounded-lg border border-border p-4 flex flex-col justify-between">
-                  <div className="text-xs font-semibold text-text-secondary uppercase tracking-wider mb-3 text-center">
-                    Confusion Matrix Visualization
-                  </div>
-                  {ptbxlMetrics?.overallAccuracy !== null && ptbxlMetrics?.overallAccuracy !== undefined ? (
-                    <div className="flex-1 flex items-center justify-center bg-white rounded border border-border p-2 min-h-[220px]">
-                      <img
-                        src={`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/api/ptbxl/confusion-matrix?t=${imageToken}`}
-                        alt="PTB-XL Confusion Matrix"
-                        className="max-w-full max-h-[220px] object-contain rounded"
-                      />
-                    </div>
-                  ) : (
-                    <div className="flex-1 flex flex-col items-center justify-center border border-dashed border-border/80 rounded bg-white p-6 text-center text-text-tertiary min-h-[220px]">
-                      <Activity className="w-8 h-8 text-border/80 mb-2" />
-                      <span className="text-xs">No confusion matrix generated.</span>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Domain Shift Explanation Alert */}
-              <div className="p-4 rounded-lg border border-blue-100 bg-blue-50/50 flex gap-3 text-xs text-blue-800 leading-relaxed">
-                <AlertTriangle className="w-4 h-4 text-blue-500 flex-shrink-0 mt-0.5" />
-                <div>
-                  <strong className="font-semibold block mb-0.5 text-blue-900">Clinical AI & Domain Shift Insight:</strong>
-                  While this CNN-LSTM model registers <span className="font-semibold text-blue-950">98.81% Test Accuracy</span> on the standard MIT-BIH database, initial testing on the external <span className="font-semibold text-blue-950">PTB-XL</span> dataset showed a significant drop in accuracy (~28.0%) due to <strong>domain shift</strong> (variations in hardware, sampling filters, lead geometry, and clinical profiles). By running fine-tuning on the target domain, we successfully adapted the model, raising the accuracy to <span className="font-semibold text-blue-950">82.1%</span> on the unseen PTB-XL test split. This highlights the absolute necessity of multi-centric validation and local domain adaptation for medical AI.
+                <div className="text-xs">Confusion matrix · rows are proxy labels, columns are predictions in A L N R V order
+                  <pre>{ptbxlMetrics?.confusionMatrix.map(row => row.map(n => String(n).padStart(4)).join('')).join('\n')}</pre>
                 </div>
               </div>
             </div>
           </div>
-
         </div>
       </div>
     </div>

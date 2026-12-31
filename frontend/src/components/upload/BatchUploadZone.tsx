@@ -2,7 +2,7 @@
 
 import { useCallback, useState } from 'react';
 import { useDropzone } from 'react-dropzone';
-import { Upload, Trash2, RotateCcw, Play, CheckCircle, Clock, AlertTriangle, ShieldCheck, Heart, FileText, Table } from 'lucide-react';
+import { Upload, Trash2, Play, CheckCircle, Clock, AlertTriangle, ShieldCheck, FileText, Table } from 'lucide-react';
 import type { PatientInputData } from '@/lib/types';
 
 interface QueueItem {
@@ -27,21 +27,11 @@ export default function BatchUploadZone({ onViewResult, onCompareResults }: Batc
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
 
-  const getCategory = (filename: string): string => {
-    const ext = filename.toLowerCase().split('.').pop() || '';
-    if (['csv', 'dat', 'hea', 'mat', 'dcm', 'dicom'].includes(ext)) return 'digital-signal';
-    if (ext === 'pdf') return 'document';
-    if (['jpg', 'jpeg', 'png'].includes(ext)) return 'visual-scan';
-    return 'unknown';
-  };
-
+  const [notice, setNotice] = useState('');
   const onDrop = useCallback((acceptedFiles: File[]) => {
     const newItems = acceptedFiles.map(file => {
-      const category = getCategory(file.name);
-      const isAllowed = ['csv', 'dat', 'hea', 'mat', 'dcm', 'dicom', 'pdf', 'jpg', 'jpeg', 'png'].includes(
-        file.name.toLowerCase().split('.').pop() || ''
-      );
-      
+      const category = 'digital-signal';
+      const isAllowed = file.name.toLowerCase().endsWith('.csv');
       return {
         id: `q-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
         file,
@@ -54,8 +44,8 @@ export default function BatchUploadZone({ onViewResult, onCompareResults }: Batc
         patient: {
           name: 'Patient Demo',
           age: '45',
-          sex: 'Male' as const,
-          referenceId: `PT-${Math.floor(10000 + Math.random() * 90000)}`
+          sex: 'Other' as const,
+          referenceId: `PT-${crypto.randomUUID()}`
         }
       };
     });
@@ -65,13 +55,8 @@ export default function BatchUploadZone({ onViewResult, onCompareResults }: Batc
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
-    accept: {
-      'text/csv': ['.csv'],
-      'application/octet-stream': ['.dat', '.mat', '.dcm', '.dicom'],
-      'application/pdf': ['.pdf'],
-      'image/jpeg': ['.jpg', '.jpeg'],
-      'image/png': ['.png'],
-    }
+    accept: { 'text/csv': ['.csv'] },
+    onDropRejected: () => setNotice('Only digital ECG CSV is supported.'),
   });
 
   const handlePatientChange = (id: string, field: keyof PatientInputData, value: string) => {
@@ -107,8 +92,8 @@ export default function BatchUploadZone({ onViewResult, onCompareResults }: Batc
     formData.append('patientAge', item.patient.age);
     formData.append('patientSex', item.patient.sex);
 
-    // Simulate upload progress
-    setQueue(prev => prev.map(q => q.id === item.id ? { ...q, status: 'uploading', progress: 30 } : q));
+    // Mark upload started
+    setQueue(prev => prev.map(q => q.id === item.id ? { ...q, status: 'uploading', error: undefined, progress: 0 } : q));
 
     const response = await fetch(`${apiBase}/api/ecg/upload`, {
       method: 'POST',
@@ -123,8 +108,9 @@ export default function BatchUploadZone({ onViewResult, onCompareResults }: Batc
       throw new Error(data.error || `Upload failed: ${response.status}`);
     }
 
-    const recordId = data.record.id;
-    setQueue(prev => prev.map(q => q.id === item.id ? { ...q, status: 'uploaded', progress: 100, recordId } : q));
+    const recordId = String(data.record.id);
+    const patient = {...data.patient, age:String(data.patient.age)};
+    setQueue(prev => prev.map(q => q.id === item.id ? { ...q, status: 'uploaded', progress: 100, recordId, patient } : q));
 
     return recordId;
   };
@@ -136,6 +122,12 @@ export default function BatchUploadZone({ onViewResult, onCompareResults }: Batc
 
     const itemsToProcess = queue.filter(item => item.status === 'queued' || item.status === 'failed');
     
+    if (itemsToProcess.length > 100 || itemsToProcess.some(item => !item.patient.referenceId.trim())) {
+      setNotice('Provide a patient reference for every file and select at most 100 files.');
+      setIsProcessing(false);
+      return;
+    }
+    setNotice('');
     // 1. Upload all files
     const recordIds: string[] = [];
     for (const item of itemsToProcess) {
@@ -175,7 +167,7 @@ export default function BatchUploadZone({ onViewResult, onCompareResults }: Batc
       setQueue(prev => prev.map(q => recordIds.includes(q.recordId || '') ? { ...q, status: 'processing', progress: 10 } : q));
 
       // 3. Poll statuses
-      const activeRecordIds = [...recordIds];
+      const activeRecordIds = [...new Set(recordIds)];
       const pollInterval = setInterval(async () => {
         if (activeRecordIds.length === 0) {
           clearInterval(pollInterval);
@@ -188,6 +180,7 @@ export default function BatchUploadZone({ onViewResult, onCompareResults }: Batc
             const statusResp = await fetch(`${apiBase}/api/ecg/status/${rId}`, {
               headers: { 'Authorization': `Bearer ${token}` }
             });
+            if (!statusResp.ok) throw new Error('Status unavailable');
             const statusData = await statusResp.json();
             
             if (statusData.status === 'complete') {
@@ -200,7 +193,10 @@ export default function BatchUploadZone({ onViewResult, onCompareResults }: Batc
               setQueue(prev => prev.map(q => q.recordId === rId ? { ...q, progress: statusData.progress || 20 } : q));
             }
           } catch (pollErr) {
-            console.error('Error polling status:', pollErr);
+            setNotice(pollErr instanceof Error ? pollErr.message : 'Status unavailable.');
+            clearInterval(pollInterval);
+            setIsProcessing(false);
+            return;
           }
         }
       }, 1000);
@@ -230,7 +226,10 @@ export default function BatchUploadZone({ onViewResult, onCompareResults }: Batc
       },
       body: JSON.stringify({ recordIds: completedIds })
     })
-    .then(resp => resp.blob())
+    .then(resp => {
+      if (!resp.ok || !resp.headers.get('Content-Type')?.startsWith('application/pdf')) throw new Error('Batch PDF unavailable.');
+      return resp.blob();
+    })
     .then(blob => {
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -239,7 +238,8 @@ export default function BatchUploadZone({ onViewResult, onCompareResults }: Batc
       document.body.appendChild(a);
       a.click();
       a.remove();
-    });
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }).catch(e => setNotice(e.message));
   };
 
   const handleCompareSelected = () => {
@@ -252,14 +252,14 @@ export default function BatchUploadZone({ onViewResult, onCompareResults }: Batc
     <div className="flex-1 flex flex-col p-6 overflow-y-auto">
       <div className="max-w-6xl mx-auto w-full flex-1 flex flex-col min-h-0 gap-6">
         
-        {/* Title */}
+        {notice && <p role="alert" className="text-red-600">{notice}</p>}
         <div className="flex items-center justify-between flex-shrink-0">
           <div>
             <h1 className="text-xl font-bold text-text-primary tracking-tight">
-              Clinical ECG Ingestion Queue
+              Academic ECG upload queue
             </h1>
             <p className="text-sm text-text-secondary">
-              Upload multiple waveforms and reports to analyze in batch
+              Upload de-identified CSV waveforms. Replace fictional demo details or enter an existing patient reference.
             </p>
           </div>
           
@@ -309,7 +309,7 @@ export default function BatchUploadZone({ onViewResult, onCompareResults }: Batc
             {isDragActive ? 'Drop files here...' : 'Drag & drop ECG files'}
           </p>
           <p className="text-xs text-text-tertiary mt-1">
-            Accepts <span className="mono-value">.csv</span>, <span className="mono-value">.dat</span>, <span className="mono-value">.hea</span>, <span className="mono-value">.mat</span>, <span className="mono-value">.pdf</span>, <span className="mono-value">.jpg</span>, <span className="mono-value">.png</span> (Max 10MB per file)
+            Digital ECG CSV only · 10 MiB · MLII, II or ECG · sampling_rate in Hz, otherwise assumes 360 Hz
           </p>
         </div>
 
@@ -349,7 +349,7 @@ export default function BatchUploadZone({ onViewResult, onCompareResults }: Batc
                       </td>
                       <td className="px-5 py-4">
                         {item.status === 'queued' ? (
-                          <div className="grid grid-cols-3 gap-2">
+                          <div className="grid grid-cols-2 gap-2">
                             <input
                               type="text"
                               placeholder="Patient ID"
@@ -371,6 +371,10 @@ export default function BatchUploadZone({ onViewResult, onCompareResults }: Batc
                               value={item.patient.age}
                               onChange={(e) => handlePatientChange(item.id, 'age', e.target.value)}
                             />
+                            <select aria-label="Sex" value={item.patient.sex} className="text-xs border border-border rounded p-1"
+                              onChange={e => handlePatientChange(item.id, 'sex', e.target.value)}>
+                              <option>Other</option><option>Female</option><option>Male</option>
+                            </select>
                           </div>
                         ) : (
                           <div className="text-xs text-text-secondary">
@@ -462,10 +466,10 @@ export default function BatchUploadZone({ onViewResult, onCompareResults }: Batc
           )}
         </div>
 
-        {/* Bottom HIPAA Banner */}
+        {/* Academic use */}
         <div className="flex items-center justify-center gap-2 flex-shrink-0 text-text-tertiary text-[10px] uppercase font-semibold">
           <ShieldCheck className="w-4 h-4 text-green-600" />
-          <span>Patient Identity Protection Layer Active (Strict Ingest validation enabled)</span>
+          <span>Academic prototype · de-identified data only</span>
         </div>
       </div>
     </div>

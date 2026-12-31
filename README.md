@@ -1,74 +1,44 @@
-# ECGenius — AI-Driven ECG Analysis & Predictive Cardiac Risk Assessment Platform
+# ECGenius / ECGLens
 
-ECGenius is a clinical full-stack application designed for ECG waveform ingestion, automated signal metric analysis, deep learning beat classification, and clinical PDF report generation.
+Academic ECG analysis prototype built with Flask, SQLite, Next.js, NeuroKit2 and an existing CNN-LSTM. Use de-identified examples. Measurements and beat classifications are experimental. This system has no established clinical diagnostic or prospective cardiac-risk performance.
 
-## 🚀 Key Features
+[Start or restart the local app](audit/DEMO_GUIDE.md) · [Audit results](audit/AUDIT_AFTER_FIXES.md) · [Tests](audit/TEST_RESULTS.md) · [Model evidence](audit/MODEL_VERIFICATION.md) · [Limitations](audit/KNOWN_LIMITATIONS.md) · [Access controls](audit/SECURITY_REVIEW.md)
 
-1. **Strict ECG Validation Ingestion**: Prevents renamed or malicious uploads (rejects executables, PDFs, images, archives) by verifying extension, MIME types, and binary file signatures. Supports `.csv`, `.dat`, `.hea`, `.mat`, and DICOM `.dcm` files.
-2. **Multi-File Batch Upload Queue**: Supports uploading multiple waveforms in a batch queue with real-time status and progress indicators.
-3. **Doctor & Admin Portals**: Dedicated authentication interfaces with role-based dashboard metrics, clinical timeline history tracker, and side-by-side comparative diagnostics workspace.
-4. **AI classification**: Segment-level heartbeat classification using a CNN-LSTM hybrid network predicting Normal, Ventricular (PVC), Atrial (PAC), LBBB, and RBBB states.
-5. **PDF Report Exports**: Dynamically generates clinical-grade single and batch PDF analysis summaries.
+## Set up a fresh clone
 
----
+Use Python 3.11 and Node.js 20.9 or newer. Run these commands from the repository root in PowerShell.
 
-## 🔑 Default Portal Credentials
+~~~powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+npm.cmd --prefix frontend ci
+.\.venv\Scripts\python.exe reset_passwords.py --init-admin localadmin
+~~~
 
-The database automatically seeds the following credentials for testing local access:
+The last command prompts for a new local password. Use the [startup guide](QUICKSTART.md) to start the backend on port 8000 and the frontend on port 3000. Sign in as localadmin and upload a sample CSV from reports/upload_samples. The sample source and suggested files are in [the demonstration notes](reports/README.md).
 
-| Role | Username | Password |
-|---|---|---|
-| **Administrator** | `admin` | `adminpassword` |
-| **Medical Practitioner (Doctor)** | `doctor` | `doctorpassword` |
+The clone includes the original model artifacts and offline research datasets. A local SQLite database is created on first use. Generated reports and runtime data are excluded from the distribution.
 
----
+## Input contract
 
-## 🛠️ Quick Start Instructions
+Upload a UTF-8 CSV with a header and one numerical sample per row. Lead priority is MLII, II, Lead II, ECG, Signal, case-insensitive. Include a constant integer sampling_rate column in Hz (also fs, sample_rate or sampling_rate_hz). Missing frequency defaults to a disclosed 360 Hz assumption. Convert or verify time-based traces first. If Sample is provided it must increment by one. Supply 5–120 seconds, 100–1000 Hz, at most 100,000 rows, 32 columns and 10 MiB. Keep decimal points and comma delimiters. Do not simply rename other formats. Images, PDF, DICOM, spreadsheets, MAT and WFDB uploads are unsupported. PDF, JSON and CSV **exports** require authentication.
 
-Ensure you have Python 3.10+ and Node.js 18+ installed on your system.
+## Measurement and reporting
 
-### Option 1: Automated Full-Stack Start (Recommended)
-You can start both the Flask backend and the Next.js frontend concurrently using the wrapper script:
-```bash
-python run.py
-```
-* The backend will serve on: `http://localhost:8000`
-* The frontend will serve on: `http://localhost:3000` (or `http://localhost:3001`)
+The worker cleans the selected source trace, detects R positions and uses DWT landmarks. PR is P onset to QRS onset, QRS spans onset to offset, QT spans QRS onset to T offset. QTc uses the median of paired Bazett corrections, QT milliseconds divided by the square root of the preceding RR in seconds. Fewer than two valid measurements for any required interval stops analysis. See [ECG terminology](https://pmc.ncbi.nlm.nih.gov/articles/PMC1122394/). Mean RR and sample RR standard deviation use all detected beats. Heart rate is 60 divided by mean RR seconds. ST is not assessed. Sparse or erroneous landmarks are possible.
 
-### Option 2: Manual Start
+The classifier receives complete 256-sample windows at 360 Hz. Scores are uncalibrated class averages. The strongest rule category is displayed. N is a beat class, not an overall health assessment. Legacy reports may contain estimated or synthetic data and are retained for provenance. Existing demo reports and sample manifests are under reports/. Preserve the five reserved live clips.
 
-**Terminal 1 — Backend API Server:**
-```bash
-# Activate virtual environment
-venv\Scripts\activate # On Windows
-source venv/bin/activate # On Unix/Mac
+## Local checks
 
-# Start the Flask API
-python backend.py
-```
+~~~powershell
+.\.venv\Scripts\python.exe -m unittest -v test_backend test_audit
+.\.venv\Scripts\python.exe evaluate_ptb_xl.py
+.\.venv\Scripts\python.exe verify_datasets.py
+Set-Location frontend
+.\node_modules\.bin\tsc.cmd --noEmit
+npm.cmd run lint
+npm.cmd run build
+~~~
 
-**Terminal 2 — Frontend Application:**
-```bash
-cd frontend
-npm run dev
-```
-
----
-
-## 🧪 Testing the Platform
-
-### Run Automated Backend Tests
-Run the unit test suite covering validation checks, authentication, content duplicate logs, and audit trails:
-```bash
-venv\Scripts\python -m unittest test_backend.py
-```
-
----
-
-## 🐳 Docker Deployment
-
-To launch the entire platform in isolated containers:
-```bash
-docker-compose up --build
-```
-This binds the Next.js application to port 3000 and the Flask API to port 8000.
+Use the existing Python 3.11 environment and frontend dependencies. Training is separate and disabled by default. No training is necessary to run the application. Keep the database, backups, logs, uploads and reports private. Never commit them.

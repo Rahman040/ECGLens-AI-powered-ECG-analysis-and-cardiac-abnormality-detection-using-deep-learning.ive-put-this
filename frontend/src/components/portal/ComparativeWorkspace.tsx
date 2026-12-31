@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Table, Heart, Clock, AlertTriangle } from 'lucide-react';
+import { ArrowLeft, Table, Heart, AlertTriangle } from 'lucide-react';
 import ECGCanvas from '../dashboard/ECGCanvas';
 import type { AnalysisResult } from '@/lib/types';
 
@@ -100,7 +100,7 @@ export default function ComparativeWorkspace({ recordIds, onBack }: ComparativeW
                   <th className="px-5 py-3 font-medium">Measurement</th>
                   {results.map(res => (
                     <th key={res.id} className="px-5 py-3 font-medium border-l border-border">
-                      {res.patient.name} <span className="font-mono text-[10px] text-text-tertiary">({res.patient.referenceId})</span>
+                      {res.patient.name} <span className="font-mono text-[10px] text-text-tertiary">({res.patient.referenceId} · {res.provenance})</span>
                     </th>
                   ))}
                 </tr>
@@ -164,10 +164,10 @@ export default function ComparativeWorkspace({ recordIds, onBack }: ComparativeW
                   ))}
                 </tr>
                 <tr className="hover:bg-surface/30">
-                  <td className="px-5 py-3 font-semibold text-text-secondary">HRV (SDNN)</td>
+                  <td className="px-5 py-3 font-semibold text-text-secondary">RR SD</td>
                   {results.map(res => (
                     <td key={res.id} className="px-5 py-3 border-l border-border font-mono text-sm">
-                      {res.hrv || '--'} ms
+                      {res.hrv ?? '--'} ms
                     </td>
                   ))}
                 </tr>
@@ -175,7 +175,7 @@ export default function ComparativeWorkspace({ recordIds, onBack }: ComparativeW
                   <td className="px-5 py-3 font-semibold text-text-secondary">ST Segment Status</td>
                   {results.map(res => (
                     <td key={res.id} className="px-5 py-3 border-l border-border font-medium">
-                      {res.stStatus || 'Normal'}
+                      {res.stStatus || 'Not assessed'}
                     </td>
                   ))}
                 </tr>
@@ -189,7 +189,7 @@ export default function ComparativeWorkspace({ recordIds, onBack }: ComparativeW
               <div key={res.id} className="bg-white border border-border rounded-xl overflow-hidden shadow-sm flex flex-col h-[360px]">
                 <div className="px-4 py-3 border-b border-border bg-surface/30 flex items-center justify-between">
                   <span className="text-xs font-bold text-text-secondary truncate">{res.patient.name} Waveform</span>
-                  <span className="text-[10px] text-text-tertiary mono-value">{res.patient.referenceId}</span>
+                  <span className="text-[10px] text-text-tertiary mono-value">{res.patient.referenceId} · {res.provenance}</span>
                 </div>
                 <div className="flex-1 min-h-0 flex flex-col">
                   <ECGCanvas waveform={res.waveform} />

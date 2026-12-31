@@ -8,6 +8,7 @@ env/
 venv/
 ENV/
 uploads/
+/instance/.demo-backups/
 
 # Node
 node_modules/
@@ -20,3 +21,18 @@ dist/
 # OS
 .DS_Store
 Thumbs.db
+
+/offline_runs/
+/frontend/tsconfig.tsbuildinfo
+
+# Local runtime data and generated reports
+.env.*
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.log
+/instance/
+/logs/
+/reports/generated_reports/
+/uploads_test/report_*.pdf

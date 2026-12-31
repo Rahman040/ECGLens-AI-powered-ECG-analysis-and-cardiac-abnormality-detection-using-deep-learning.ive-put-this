@@ -1,6 +1,8 @@
 'use client';
 
 import type { AnalysisResult, SeverityLevel } from '@/lib/types';
+import { useState } from 'react';
+import { downloadReport } from '@/lib/download-report';
 import MonoValue from '@/components/ui/MonoValue';
 import FindingCard from './FindingCard';
 import ReportActions from './ReportActions';
@@ -47,12 +49,14 @@ const severityConfig: Record<SeverityLevel, {
 };
 
 export default function ResultsModule({ result, onNewAnalysis }: ResultsModuleProps) {
-  const severity = severityConfig[result.overallSeverity];
+  const severity = severityConfig[result.overallSeverity] ?? {label: 'Unknown', dotClass: 'bg-gray-400'};
+  const [downloadError, setDownloadError] = useState('');
+  const recordId = result.recordId;
 
   const waveformData =
-  result.waveform?.leads?.[0]?.samples?.slice(0, 1000).map(
+  result.waveform?.leads?.[0]?.samples?.map(
     (value: number, index: number) => ({
-      index,
+      index: +(index / result.waveform.sampleRate).toFixed(4),
       value,
     })
   ) || [];
@@ -69,56 +73,29 @@ export default function ResultsModule({ result, onNewAnalysis }: ResultsModulePr
             <p className="text-xs text-text-tertiary">
               <span className="mono-value">{result.patient.referenceId}</span>
               <span className="mx-1.5">·</span>
-              {result.patient.recordingDate}
+              {result.patient.name} · {result.timestamp} · {result.provenance}
             </p>
           </div>
-          <ReportActions onNewAnalysis={onNewAnalysis} />
+          <ReportActions
+            onNewAnalysis={onNewAnalysis}
+            onDownloadPDF={recordId == null ? undefined : () => {
+              setDownloadError('');
+              downloadReport(recordId, 'pdf', result.patient.referenceId)
+                .catch((err: Error) => setDownloadError(err.message));
+            }}
+          />
         </div>
+        {downloadError && <p role="alert" className="mb-4 text-sm text-red-600">{downloadError}</p>}
 
         {/* ── Clinical Severity Gauge ──────────────────────── */}
         <div className="border border-border rounded-lg bg-white p-5 mb-6">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-xs font-semibold text-text-secondary uppercase tracking-wider">
-              Overall Assessment
+              Rule-based severity · academic use
             </h2>
             <div className="flex items-center gap-1.5">
               <div className={`w-2 h-2 rounded-full ${severity.dotClass}`} />
               <span className="text-sm font-semibold text-text-primary">{severity.label}</span>
-            </div>
-          </div>
-
-          {/* Gauge */}
-          <div className="relative mb-3">
-            {/* Track */}
-            <div className="h-1.5 rounded-full bg-surface relative overflow-visible">
-              {/* Gradient fill — subtle, not garish */}
-              <div
-                className="absolute inset-y-0 left-0 rounded-full animate-gauge"
-                style={{
-                  width: `${result.severityScore}%`,
-                  background: `linear-gradient(90deg, #1DB954 0%, #E6A817 50%, #D32F2F 100%)`,
-                  backgroundSize: '300% 100%',
-                  backgroundPosition: `${result.severityScore}% 0%`,
-                }}
-              />
-            </div>
-
-            {/* Needle / pointer */}
-            <div
-              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 transition-all duration-700"
-              style={{ left: `${result.severityScore}%` }}
-            >
-              <div
-                className="w-3 h-3 rounded-full border-2 border-white shadow-sm"
-                style={{ backgroundColor: severity.color }}
-              />
-            </div>
-
-            {/* Scale labels */}
-            <div className="flex items-center justify-between mt-3">
-              <span className="text-[9px] mono-value text-text-tertiary">Normal</span>
-              <span className="text-[9px] mono-value text-text-tertiary">Borderline</span>
-              <span className="text-[9px] mono-value text-text-tertiary">Abnormal</span>
             </div>
           </div>
 
@@ -134,10 +111,11 @@ export default function ResultsModule({ result, onNewAnalysis }: ResultsModulePr
             { icon: <Heart className="w-3.5 h-3.5" />, label: 'Heart Rate', value: result.heartRate, unit: 'BPM' },
             { icon: <Clock className="w-3.5 h-3.5" />, label: 'R-R Interval', value: result.rrInterval, unit: 'ms' },
             { icon: <Activity className="w-3.5 h-3.5" />, label: 'QRS Duration', value: result.qrsDuration, unit: 'ms' },
+            { icon: <FileText className="w-3.5 h-3.5" />, label: 'QT Interval', value: result.qtInterval, unit: 'ms' },
             { icon: <FileText className="w-3.5 h-3.5" />, label: 'QTc Interval', value: result.qtcInterval, unit: 'ms' },
             { icon: <Clock className="w-3.5 h-3.5" />, label: 'PR Interval', value: result.prInterval, unit: 'ms' },
-            { icon: <Activity className="w-3.5 h-3.5" />, label: 'HRV (SDNN)', value: result.hrv ?? '--', unit: 'ms' },
-            { icon: <FileText className="w-3.5 h-3.5" />, label: 'ST Status', value: result.stStatus ?? 'Normal', unit: '' },
+            { icon: <Activity className="w-3.5 h-3.5" />, label: 'RR SD', value: result.hrv ?? '--', unit: 'ms' },
+            { icon: <FileText className="w-3.5 h-3.5" />, label: 'ST Status', value: result.stStatus || 'Not assessed', unit: '' },
           ].map((metric) => (
             <div
               key={metric.label}
@@ -157,17 +135,17 @@ export default function ResultsModule({ result, onNewAnalysis }: ResultsModulePr
         {/* ── ECG Waveform ─────────────────────────────────── */}
         <div className="border border-border rounded-lg bg-white p-5 mb-6">
          <h2 className="text-xs font-semibold text-text-secondary uppercase tracking-wider mb-4">
-          ECG Waveform
+          ECG Waveform · {result.waveform?.leads?.[0]?.name} · {result.waveform?.sampleRate} Hz · seconds
         </h2>
 
         <div style={{ width: '100%', height: 300 }}>
          <ResponsiveContainer>
           <LineChart data={waveformData}>
-           <XAxis dataKey="index" hide />
+           <XAxis dataKey="index" type="number" domain={[0, "dataMax"]} unit="s" />
            <YAxis hide />
            <Tooltip />
            <Line
-            type="monotone"
+            type="linear" isAnimationActive={false}
             dataKey="value"
             stroke="#2563eb"
             dot={false}
@@ -184,7 +162,7 @@ export default function ResultsModule({ result, onNewAnalysis }: ResultsModulePr
           </h2>
           <div className="space-y-2">
             {result.findings.map((finding, index) => (
-              <FindingCard key={finding.id} finding={finding} index={index} />
+              <FindingCard key={finding.id} finding={result.provenance?.startsWith('Legacy') ? {...finding, confidence:null} : finding} index={index} />
             ))}
           </div>
         </div>
@@ -192,9 +170,7 @@ export default function ResultsModule({ result, onNewAnalysis }: ResultsModulePr
         {/* ── Disclaimer ───────────────────────────────────── */}
         <div className="border-t border-border pt-4 pb-8">
           <p className="text-[10px] text-text-tertiary leading-relaxed">
-            <strong>Disclaimer:</strong> This analysis is intended for screening purposes only and does not constitute a medical diagnosis.
-            All findings should be reviewed and confirmed by a qualified healthcare professional.
-            ECGenius is a clinical decision support tool — it does not replace professional medical judgment.
+            Academic prototype only. Legacy reports may contain synthetic data or estimated measurements.
           </p>
         </div>
       </div>

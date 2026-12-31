@@ -1,63 +1,42 @@
-#!/bin/bash
-# Quick Start Guide for ECGenius
+# Local startup
 
-echo "================================"
-echo "🚀 ECGenius - Quick Start Guide"
-echo "================================"
-echo ""
 
-echo "✅ CURRENT STATUS:"
-echo "   Backend:  http://localhost:8000 (RUNNING)"
-echo "   Frontend: http://localhost:3001 (RUNNING)"
-echo ""
+Use de-identified data only. The app is an academic prototype. Existing patient associations in the staged MIT-BIH demonstration are fictional. Stop previous instances with Ctrl+C in their terminals. Sign out of any old session after changing servers. A restart without a configured signing key invalidates sessions, leaving accounts intact.
 
-echo "📱 OPEN IN BROWSER:"
-echo "   👉 http://localhost:3001"
-echo ""
+## Standard local instance
 
-echo "🎯 NEXT STEPS:"
-echo ""
-echo "1️⃣  UPLOAD & ANALYZE ECG"
-echo "   - Click 'Upload' in the UI"
-echo "   - Drag and drop an ECG file"
-echo "   - View analysis results"
-echo ""
+Run these commands in two separate PowerShell windows from your clone. A fresh clone starts with an empty SQLite database. Follow the README to provision an administrator. Logging in writes an audit entry. For a demonstration with no writes to that file, use the disposable option below instead.
 
-echo "2️⃣  TRAIN PREDICTION MODEL (Optional)"
-echo "   When TensorFlow finishes installing:"
-echo "   "
-echo "   Step 1: Extract ECG data"
-echo "   $ python main.py"
-echo "   "
-echo "   Step 2: Train model"
-echo "   $ python train_model.py"
-echo "   "
-echo "   Step 3: Model automatically loads for predictions"
-echo ""
+~~~powershell
+# From the repository root
+Remove-Item Env:DATABASE_URL,Env:ECG_UPLOAD_DIR,Env:ECG_ORIGINS -ErrorAction SilentlyContinue
+.\.venv\Scripts\python.exe -m flask --app backend run --host 127.0.0.1 --port 8000
+~~~
 
-echo "3️⃣  TEST API ENDPOINTS"
-echo "   Get health status:"
-echo "   $ curl http://localhost:8000/health"
-echo "   "
-echo "   Get available models:"
-echo "   $ curl http://localhost:8000/api/models"
-echo ""
+~~~powershell
+Set-Location frontend
+$env:NEXT_PUBLIC_API_URL = 'http://127.0.0.1:8000'
+npm.cmd run dev -- --hostname 127.0.0.1 --port 3000
+~~~
 
-echo "⚙️  TROUBLESHOOTING:"
-echo ""
-echo "Port in use?"
-echo "   taskkill /PID <PID> /F"
-echo ""
+Open [the demo](http://127.0.0.1:3000/login) with a local staff account. After uploading a demo sample, open Patients, select the fictional patient, and choose Download Report PDF. Reports → PDF, CSV or JSON. Dashboard shows rule flags and separately displays the historical PTB-XL experiment. Legacy records were not recalculated. The app has no public sharing links.
 
-echo "Backend not responding?"
-echo "   - Ensure python backend.py is running"
-echo "   - Check firewall settings"
-echo ""
+## Disposable demonstration and controlled reanalysis
 
-echo "Frontend errors?"
-echo "   - Clear browser cache"
-echo "   - Check .env.local for correct API URL"
-echo "   - Restart npm: cd frontend && npm run dev"
-echo ""
+This option starts a new database and upload directory, with a new result generated from a seed clip. It does not copy existing patient histories. For an old recording, use a de-identified copy of the original CSV with verified sampling metadata. Upload it in this disposable environment and compare the new export to the preserved report. Do not edit the old database row or replace old PDFs. A duplicate in the same patient history returns the existing record.
 
-echo "================================"
+~~~powershell
+# From the repository root
+$env:ECG_TEST_PASSWORD = Read-Host 'Choose a temporary test-only password'
+.\.venv\Scripts\python.exe audit_server.py
+~~~
+
+~~~powershell
+Set-Location frontend
+$env:NEXT_PUBLIC_API_URL = 'http://127.0.0.1:8108'
+npm.cmd run dev -- --hostname 127.0.0.1 --port 3107
+~~~
+
+Wait for Flask to print its listener, then open [the disposable portal](http://127.0.0.1:3107/login). Use reviewpatient and your temporary password. Open View Results, Download PDF, then My History. Sign out. Use reviewstaff with the same temporary password. Choose DEMO-MITBIH-100-seed.csv and DEMO-MITBIH-101-seed.csv under reports/upload_samples. Leave fictional references in place. Select Analyze Ingested Queue, wait for both to complete and try Export Batch PDF before leaving the queue. Compare Selected compares every complete item. Avoid all files ending in -live.csv.
+
+Stop both processes with Ctrl+C. The disposable data stays under the printed, ignored instance/.demo-backups subdirectory for review. Clear the temporary environment variable with Remove-Item Env:ECG_TEST_PASSWORD. The initial database is never automatically seeded. For a new empty installation only, reset_passwords.py --init-admin USERNAME prompts for a local administrator password. Existing administrators may create doctors with an authenticated POST to /api/auth/register/doctor containing username and password.

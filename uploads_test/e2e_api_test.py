@@ -2,14 +2,18 @@ import os
 import time
 import requests
 
-BASE_URL = "http://localhost:8000"
-UPLOADS_TEST_DIR = r"c:\AI-Driven-ECG-Analysis-and-Predictive-Cardiac-Risk-Assessment\AI-Driven-ECG-Analysis-and-Predictive-Cardiac-Risk-Assessment\uploads_test"
+import tempfile
+from pathlib import Path
+BASE_URL = os.environ['ECG_TEST_URL']
+if BASE_URL != 'http://127.0.0.1:8108':
+    raise SystemExit('Use the isolated test server on 8108')
+UPLOADS_TEST_DIR = tempfile.mkdtemp()
 
 # 1. Login
 print("Logging in to ECGenius backend...")
 login_resp = requests.post(f"{BASE_URL}/api/auth/login", json={
-    "username": "doctor",
-    "password": "doctorpassword"
+    'username': os.environ['ECG_TEST_USER'],
+    'password': os.environ['ECG_TEST_PASSWORD']
 })
 if login_resp.status_code != 200:
     print(f"Login failed: {login_resp.status_code} - {login_resp.text}")
@@ -24,7 +28,7 @@ headers = {
 
 # 2. Upload valid ECG
 filename = "valid_ecg.csv"
-file_path = os.path.join(UPLOADS_TEST_DIR, filename)
+file_path = Path(__file__).resolve().parents[1] / 'reports/upload_samples/DEMO-MITBIH-100-seed.csv'
 print(f"\n--- Uploading '{filename}' ---")
 
 with open(file_path, "rb") as f:
@@ -98,7 +102,7 @@ if status == "complete":
     print(f"  - Severity: {results.get('overallSeverity')}")
     print(f"  - Severity Score: {results.get('severityScore')}")
     print(f"  - Summary: {results.get('summary')}")
-    print(f"  - Findings: {len(results.get('findings', []))} clinical conditions detected")
+    print(f"  - Findings: {len(results.get('findings', []))} experimental findings")
     
     # 6. Download report
     print(f"\n--- Downloading PDF Report for record ID {record_id} ---")
@@ -122,3 +126,5 @@ if status == "complete":
         
 else:
     print(f"\nFAILED: Analysis did not complete. Final status = {status}")
+
+assert status == "complete" and report_resp.status_code == 200 and pdf_content.startswith(b"%PDF-")

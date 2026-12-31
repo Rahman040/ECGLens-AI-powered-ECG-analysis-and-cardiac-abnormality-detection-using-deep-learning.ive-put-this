@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+
 import type { AnalysisResult } from '@/lib/types';
 import PatientSidebar from './PatientSidebar';
 import ECGCanvas from './ECGCanvas';
@@ -13,35 +13,10 @@ interface AnalysisDashboardProps {
 }
 
 export default function AnalysisDashboard({ result, onViewResults, processingStatus }: AnalysisDashboardProps) {
-  const [showPatient, setShowPatient] = useState(false);
-  const [showWaveform, setShowWaveform] = useState(false);
-  const [showFindings, setShowFindings] = useState(false);
-  const [analysisComplete, setAnalysisComplete] = useState(false);
-
-  // Progressive disclosure — panels appear once result is ready
-  useEffect(() => {
-    if (!result) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setShowPatient(false);
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setShowWaveform(false);
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setShowFindings(false);
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setAnalysisComplete(false);
-      return;
-    }
-
-    const t1 = setTimeout(() => setShowPatient(true), 200);
-    const t2 = setTimeout(() => setShowWaveform(true), 500);
-    const t3 = setTimeout(() => setShowFindings(true), 900);
-    const t4 = setTimeout(() => setAnalysisComplete(true), 1400);
-
-    return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); clearTimeout(t4); };
-  }, [result]);
-  
-  console.log("RESULT:", result);
-  console.log("WAVEFORM:", result?.waveform);
+  const analysisComplete = Boolean(result);
+  const showPatient = analysisComplete;
+  const showWaveform = analysisComplete;
+  const showFindings = analysisComplete;
   const statusText = !result
     ? (processingStatus || 'Processing ECG recording...')
     : analysisComplete

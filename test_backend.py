@@ -2,7 +2,14 @@ import os
 import json
 import io
 import unittest
+import tempfile
+from pathlib import Path
+_test_dir = tempfile.TemporaryDirectory()
+os.environ.update(DATABASE_URL='sqlite:///:memory:', ECG_UPLOAD_DIR=_test_dir.name)
 from backend import app, db
+with app.app_context():
+    if db.engine.url.database != ':memory:':
+        raise RuntimeError('Refusing non-test database')
 from models import User, Patient, ECGRecord, AnalysisResult
 
 class ECGPlatformTestCase(unittest.TestCase):
@@ -93,7 +100,7 @@ class ECGPlatformTestCase(unittest.TestCase):
     # ========== ECG INGESTION VALIDATION TESTS ==========
 
     def test_upload_valid_csv(self):
-        csv_content = b"sample,MLII,V5\n1,0.1,0.2\n2,-0.1,-0.2\n3,0.12,0.25\n"
+        csv_content = Path('reports/upload_samples/DEMO-MITBIH-100-seed.csv').read_bytes()
         response = self.client.post('/api/ecg/upload', 
             headers={'Authorization': f'Bearer {self.doctor_token}'},
             data={
@@ -107,7 +114,7 @@ class ECGPlatformTestCase(unittest.TestCase):
         self.assertEqual(data['record']['status'], 'queued')
 
     def test_upload_duplicate_detection(self):
-        csv_content = b"sample,MLII,V5\n1,0.1,0.2\n2,-0.1,-0.2\n3,0.12,0.25\n"
+        csv_content = Path('reports/upload_samples/DEMO-MITBIH-100-seed.csv').read_bytes()
         
         # First upload
         resp1 = self.client.post('/api/ecg/upload', 
@@ -209,7 +216,7 @@ class ECGPlatformTestCase(unittest.TestCase):
 
     def test_doctor_registration_and_login(self):
         # Register a doctor
-        response = self.client.post('/api/auth/register/doctor', json={
+        response = self.client.post('/api/auth/register/doctor', headers={'Authorization': f'Bearer {self.admin_token}'}, json={
             'username': 'doc_test',
             'password': 'docpass123'
         })
@@ -251,7 +258,7 @@ class ECGPlatformTestCase(unittest.TestCase):
         token_b = self._get_token('patient_b', 'password_b')
 
         # 3. Patient A uploads an ECG file
-        csv_content = b"sample,MLII,V5\n1,0.1,0.2\n2,-0.1,-0.2\n3,0.12,0.25\n"
+        csv_content = Path('reports/upload_samples/DEMO-MITBIH-100-seed.csv').read_bytes()
         upload_resp = self.client.post('/api/ecg/upload', 
             headers={'Authorization': f'Bearer {token_a}'},
             data={

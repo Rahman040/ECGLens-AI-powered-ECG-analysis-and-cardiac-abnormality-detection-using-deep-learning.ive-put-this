@@ -1,28 +1,25 @@
-import { LayoutDashboard, Users, Activity, Settings, HelpCircle, FileText, LogOut, User } from 'lucide-react';
+import { LayoutDashboard, Users, Activity, FileText, LogOut, User } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 export default function Sidebar() {
   const pathname = usePathname();
-  const [userName, setUserName] = useState('');
-  const [userRole, setUserRole] = useState('');
+  const [account] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('user') || '{}'); }
+    catch { return {}; }
+  });
+  const userRole = account.role;
+  const userName = account.username;
 
-  useEffect(() => {
-    const userStr = localStorage.getItem('user');
-    if (userStr) {
-      try {
-        const userObj = JSON.parse(userStr);
-        setUserName(userObj.username);
-        setUserRole(userObj.role);
-      } catch (e) {
-        // ignore
-      }
-    }
-  }, []);
 
   const handleLogout = () => {
+    const api = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+    void fetch(api + '/api/auth/logout', {
+      method: 'POST', keepalive: true,
+      headers: {Authorization: 'Bearer ' + localStorage.getItem('token')}
+    }).catch(() => console.warn('Signed out locally. Server unreachable.'));
     localStorage.removeItem('token');
     localStorage.removeItem('user');
     window.location.reload();

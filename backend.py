@@ -4,20 +4,25 @@ import datetime
 import hashlib
 import io
 import csv
+import secrets
+import time
+from threading import Lock
+import tempfile
+from werkzeug.utils import secure_filename
+from sqlalchemy.exc import IntegrityError
 from functools import wraps
 from flask import Flask, request, jsonify, send_file, make_response
 from flask_cors import CORS
 from flask_migrate import Migrate
 import jwt
 from models import db, User, Patient, ECGRecord, AnalysisResult, AuditLog
-from validator import validate_ecg_file, log_validation_failure
+from validator import validate_ecg_file
 from queue_manager import QueueManager, generate_pdf_report
 
 app = Flask(__name__)
-CORS(app, resources={r"/*": {"origins": "*"}})
-
-# Configuration
-SECRET_KEY = os.environ.get('JWT_SECRET', 'ecgenius-super-secure-secret-key-clinical-10294')
+CORS(app, origins=os.getenv('ECG_ORIGINS', 'http://localhost:3000,http://127.0.0.1:3000').split(','))
+app.config['MAX_CONTENT_LENGTH'] = 11 * 1024 * 1024
+SECRET_KEY = os.getenv('JWT_SECRET') or secrets.token_hex(32)
 app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get('DATABASE_URL', 'sqlite:///ecgenius.db')
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 
@@ -26,21 +31,25 @@ db.init_app(app)
 migrate = Migrate(app, db)
 
 # Ensure folders exist
-UPLOAD_FOLDER = os.path.join(os.getcwd(), 'uploads')
+UPLOAD_FOLDER = os.getenv('ECG_UPLOAD_DIR') or os.path.abspath('uploads')
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 # Initialize Job Queue
 queue_manager = QueueManager(app)
 
-# ========== JWT HELPERS ==========
+# Single-process session revocation, bounded by token lifetime.
+revoked = {}
+session_lock = Lock()
+
 
 def generate_token(user):
     payload = {
-        'sub': user.id,
+        'sub': str(user.id),
+        'jti': secrets.token_hex(16),
         'username': user.username,
         'role': user.role,
         'patientId': user.patient_id,
-        'exp': datetime.datetime.utcnow() + datetime.timedelta(days=7)
+        'exp': datetime.datetime.utcnow() + datetime.timedelta(hours=2)
     }
     return jwt.encode(payload, SECRET_KEY, algorithm='HS256')
 
@@ -52,18 +61,26 @@ def token_required(f):
             auth_header = request.headers['Authorization']
             if auth_header.startswith('Bearer '):
                 token = auth_header.split(' ')[1]
-                
+
         if not token:
             return jsonify({'error': 'Authentication token required'}), 401
-            
+
         try:
-            payload = jwt.decode(token, SECRET_KEY, algorithms=['HS256'])
-            request.user = payload
+            payload = jwt.decode(token, SECRET_KEY, algorithms=['HS256'], options={'require': ['exp', 'sub', 'jti']})
+            with session_lock:
+                if payload['jti'] in revoked:
+                    return jsonify(error='Signed out'), 401
+            request.session_claims = payload
+            user = db.session.get(User, int(payload['sub']))
+            if not user or user.username != payload.get('username') or user.role not in ('doctor', 'admin', 'patient') or (
+                    user.role == 'patient' and not user.patient_id):
+                return jsonify(error='Invalid account'), 401
+            request.user = dict(user.to_dict(), sub=str(user.id))
         except jwt.ExpiredSignatureError:
             return jsonify({'error': 'Token has expired'}), 401
-        except jwt.InvalidTokenError:
+        except (jwt.InvalidTokenError, ValueError, TypeError):
             return jsonify({'error': 'Token is invalid'}), 401
-            
+
         return f(*args, **kwargs)
     return decorated
 
@@ -80,29 +97,18 @@ def role_required(allowed_roles):
     return decorator
 
 def get_client_ip():
-    return request.environ.get('HTTP_X_FORWARDED_FOR', request.remote_addr)
+    return request.remote_addr
 
 # ========== SEED DATABASE & STARTUP ==========
 
 with app.app_context():
     db.create_all()
-    # Check and seed default users
-    if not User.query.filter_by(username='admin').first():
-        admin = User(username='admin', role='admin')
-        admin.set_password('adminpassword')
-        db.session.add(admin)
-        
-    if not User.query.filter_by(username='doctor').first():
-        doctor = User(username='doctor', role='doctor')
-        doctor.set_password('doctorpassword')
-        db.session.add(doctor)
-        
-    # Check and seed default patient
-    if not Patient.query.filter_by(reference_id='PT-DEFAULT').first():
-        patient = Patient(reference_id='PT-DEFAULT', name='Standard Clinical Demo', age=45, sex='Male')
-        db.session.add(patient)
-        
-    db.session.commit()
+
+@app.after_request
+def private_response(response):
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
 
 # ========== API ENDPOINTS ==========
 
@@ -111,8 +117,8 @@ def health():
     return jsonify({
         'status': 'ok',
         'service': 'ECG Analysis Platform',
-        'database': 'connected',
-        'queue': 'running'
+        'database': 'configured',
+        'queue': 'running' if queue_manager.worker_thread.is_alive() else 'unavailable'
     })
 
 # --- AUTHENTICATION ---
@@ -122,12 +128,14 @@ def health():
 @role_required(['admin'])
 def register():
     data = request.get_json()
-    if not data or 'username' not in data or 'password' not in data:
+    if not isinstance(data, dict) or not all(isinstance(data.get(k), str) and data[k].strip() for k in ('username','password')):
         return jsonify({'error': 'Missing username or password'}), 400
-        
+
     if User.query.filter_by(username=data['username']).first():
         return jsonify({'error': 'Username already exists'}), 400
-        
+
+    if data.get('role', 'doctor') not in ('doctor', 'admin'):
+        return jsonify(error='Invalid staff role'), 400
     user = User(
         username=data['username'],
         role=data.get('role', 'doctor')
@@ -135,7 +143,7 @@ def register():
     user.set_password(data['password'])
     db.session.add(user)
     db.session.commit()
-    
+
     # Log audit event
     log = AuditLog(
         ip_address=get_client_ip(),
@@ -145,37 +153,43 @@ def register():
     )
     db.session.add(log)
     db.session.commit()
-    
+
     return jsonify({'message': 'User registered successfully', 'user': user.to_dict()}), 201
+
+def valid_age(age):
+    return str(age).isascii() and str(age).isdigit() and len(str(age)) <= 3 and int(age) <= 130
+
 
 def check_record_access(rec, user):
     if user.get('role') == 'patient':
         return rec.patient_id == user.get('patientId')
-    return True
+    return user.get('role') in ('admin', 'doctor')
 
 @app.route('/api/auth/register/patient', methods=['POST'])
 def register_patient():
     data = request.get_json()
-    if not data or 'username' not in data or 'password' not in data or 'name' not in data:
+    if not isinstance(data, dict) or not all(isinstance(data.get(k), str) and data[k].strip() for k in ('username','password','name')):
         return jsonify({'error': 'Missing username, password or patient name'}), 400
-        
+
     if User.query.filter_by(username=data['username']).first():
         return jsonify({'error': 'Username already exists'}), 400
-        
+
+    if not valid_age(data.get('age')):
+        return jsonify(error='Enter a valid age in years.'), 400
     import random
     ref_id = f"PT-{random.randint(100000, 999999)}"
     while Patient.query.filter_by(reference_id=ref_id).first():
         ref_id = f"PT-{random.randint(100000, 999999)}"
-        
+
     patient = Patient(
         reference_id=ref_id,
         name=data['name'],
-        age=int(data.get('age', 40)),
+        age=int(data['age']),
         sex=data.get('sex', 'Other')
     )
     db.session.add(patient)
-    db.session.commit()
-    
+    db.session.flush()
+
     user = User(
         username=data['username'],
         role='patient',
@@ -184,7 +198,7 @@ def register_patient():
     user.set_password(data['password'])
     db.session.add(user)
     db.session.commit()
-    
+
     log = AuditLog(
         ip_address=get_client_ip(),
         username=user.username,
@@ -193,7 +207,7 @@ def register_patient():
     )
     db.session.add(log)
     db.session.commit()
-    
+
     return jsonify({
         'message': 'Patient registered successfully',
         'user': user.to_dict(),
@@ -201,14 +215,16 @@ def register_patient():
     }), 201
 
 @app.route('/api/auth/register/doctor', methods=['POST'])
+@token_required
+@role_required(['admin'])
 def register_doctor():
     data = request.get_json()
-    if not data or 'username' not in data or 'password' not in data:
+    if not isinstance(data, dict) or not all(isinstance(data.get(k), str) and data[k].strip() for k in ('username','password')):
         return jsonify({'error': 'Missing username or password'}), 400
-        
+
     if User.query.filter_by(username=data['username']).first():
         return jsonify({'error': 'Username already exists'}), 400
-        
+
     user = User(
         username=data['username'],
         role='doctor'
@@ -216,16 +232,16 @@ def register_doctor():
     user.set_password(data['password'])
     db.session.add(user)
     db.session.commit()
-    
+
     log = AuditLog(
         ip_address=get_client_ip(),
-        username=user.username,
+        username=request.user['username'],
         event_type='register_doctor',
         description=f"Registered doctor user '{user.username}'"
     )
     db.session.add(log)
     db.session.commit()
-    
+
     return jsonify({
         'message': 'Doctor registered successfully',
         'user': user.to_dict()
@@ -234,9 +250,9 @@ def register_doctor():
 @app.route('/api/auth/login', methods=['POST'])
 def login():
     data = request.get_json()
-    if not data or 'username' not in data or 'password' not in data:
+    if not isinstance(data, dict) or not all(isinstance(data.get(k), str) and data[k].strip() for k in ('username','password')):
         return jsonify({'error': 'Missing username or password'}), 400
-        
+
     user = User.query.filter_by(username=data['username']).first()
     if not user or not user.check_password(data['password']):
         # Log auth failure
@@ -249,9 +265,9 @@ def login():
         db.session.add(log)
         db.session.commit()
         return jsonify({'error': 'Invalid credentials'}), 401
-        
+
     token = generate_token(user)
-    
+
     # Log successful login
     log = AuditLog(
         ip_address=get_client_ip(),
@@ -261,11 +277,22 @@ def login():
     )
     db.session.add(log)
     db.session.commit()
-    
+
     return jsonify({
         'token': token,
         'user': user.to_dict()
     }), 200
+
+@app.post('/api/auth/logout')
+@token_required
+def logout():
+    with session_lock:
+        now = time.time()
+        for key in [k for k, expiry in revoked.items() if expiry <= now]:
+            del revoked[key]
+        revoked[request.session_claims['jti']] = request.session_claims['exp']
+    return '', 204
+
 
 # --- PATIENTS ---
 
@@ -281,16 +308,16 @@ def get_patients():
 @role_required(['doctor', 'admin'])
 def create_patient():
     data = request.get_json()
-    if not data or 'name' not in data or 'referenceId' not in data:
+    if not isinstance(data, dict) or not valid_age(data.get('age')) or not all(isinstance(data.get(k), str) and data[k].strip() for k in ('name', 'referenceId')):
         return jsonify({'error': 'Missing patient name or reference ID'}), 400
-        
+
     if Patient.query.filter_by(reference_id=data['referenceId']).first():
         return jsonify({'error': 'Patient reference ID already exists'}), 400
-        
+
     p = Patient(
         reference_id=data['referenceId'],
         name=data['name'],
-        age=int(data.get('age', 40)),
+        age=int(data['age']),
         sex=data.get('sex', 'Other')
     )
     db.session.add(p)
@@ -300,14 +327,16 @@ def create_patient():
 @app.route('/api/patients/<patient_id>/timeline', methods=['GET'])
 @token_required
 def get_patient_timeline(patient_id):
-    p = Patient.query.filter((Patient.reference_id == patient_id) | (Patient.id == patient_id)).first()
+    p = Patient.query.filter_by(reference_id=patient_id).first()
+    if not p and patient_id.isascii() and patient_id.isdigit() and len(patient_id) <= 18:
+        p = db.session.get(Patient, int(patient_id))
     if not p:
         return jsonify({'error': 'Patient not found'}), 404
-        
+
     if request.user.get('role') == 'patient':
         if p.id != request.user.get('patientId'):
             return jsonify({'error': 'Forbidden: Access to this timeline is denied.'}), 403
-        
+
     records = ECGRecord.query.filter_by(patient_id=p.id).order_by(ECGRecord.created_at.desc()).all()
     timeline = []
     for r in records:
@@ -315,7 +344,8 @@ def get_patient_timeline(patient_id):
         timeline.append({
             'recordId': r.id,
             'filename': r.filename,
-            'date': r.created_at.isoformat(),
+            'date': (res.created_at if res else r.created_at).isoformat() + 'Z',
+            'provenance': res.provenance if res else None,
             'status': r.status,
             'severity': res.overall_severity if res else 'unknown',
             'heartRate': res.heart_rate if res else None,
@@ -333,110 +363,104 @@ def get_patient_timeline(patient_id):
 def upload_file():
     if 'file' not in request.files:
         return jsonify({'error': 'No file provided'}), 400
-        
+
     file = request.files['file']
     if file.filename == '':
         return jsonify({'error': 'No file selected'}), 400
 
-    # Save to a temporary location to calculate hash and validate
-    temp_path = os.path.join(UPLOAD_FOLDER, f"temp_{file.filename}")
-    file.save(temp_path)
-
-    # 1. Perform strict file validation
+    name = secure_filename(file.filename)[:255]
+    if not name or not name.lower().endswith('.csv'):
+        return jsonify(error='Only digital ECG CSV is supported. No image, PDF, DICOM or binary decoding.'), 400
+    path = None
+    retained = False
     try:
-        category = validate_ecg_file(temp_path, file.filename, get_client_ip(), request.user['username'])
-    except Exception as e:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-        return jsonify({'error': str(e)}), 400
+        with tempfile.NamedTemporaryFile(dir=UPLOAD_FOLDER, suffix='.csv', delete=False) as tmp:
+            path = tmp.name
+            file.save(tmp)
+        category = validate_ecg_file(path, name)
+        if request.user['role'] == 'patient':
+            patient = db.session.get(Patient, request.user['patientId'])
+            if not patient:
+                return jsonify(error='Missing patient'), 403
+        else:
+            ref = request.form.get('patientReferenceId', '').strip() or 'PT-DEFAULT'
+            if len(ref) > 50 or any(c in ref for c in '/\\?#'):
+                return jsonify(error='Use a simple patient reference of up to 50 characters.'), 400
+            patient = Patient.query.filter_by(reference_id=ref).first()
+            if not patient:
+                if ref != 'PT-DEFAULT' and not valid_age(request.form.get('patientAge')):
+                    return jsonify(error='Enter an age for the new patient.'), 400
+                patient = Patient(reference_id=ref, name=request.form.get('patientName') or 'Unspecified',
+                                  age=int(request.form.get('patientAge') or 0),
+                                  sex=request.form.get('patientSex') or 'Other')
+                db.session.add(patient)
+                db.session.flush()
+        with open(path, 'rb') as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        scoped = patient_digest(patient.id, digest)
+        existing = ECGRecord.query.filter_by(patient_id=patient.id).filter(
+            ECGRecord.file_hash.in_([digest, scoped])).first()
+        if existing:
+            return jsonify(message='Duplicate ECG file detected.', record=existing.to_dict(), patient=patient.to_dict(), duplicate=True), 200
+        record = ECGRecord(patient_id=patient.id, filename=name, file_hash=scoped,
+                           file_path=path, category=category, status='queued', progress=0)
+        db.session.add(record)
+        db.session.add(AuditLog(ip_address=request.remote_addr, username=request.user['username'],
+                                event_type='upload_ecg', description='Uploaded ECG CSV'))
+        db.session.commit()
+        retained = True
+        return jsonify(record=record.to_dict(), patient=patient.to_dict(), message='Uploaded. Submit for analysis.'), 201
+    except ValueError as exc:
+        db.session.rollback()
+        return jsonify(error=str(exc)), 400
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify(error='Concurrent upload. Retry.'), 409
+    finally:
+        if path and not retained and os.path.isfile(path):
+            os.unlink(path)
 
-    # 2. Check for duplicate content hash
-    sha256 = hashlib.sha256()
-    with open(temp_path, 'rb') as f:
-        while chunk := f.read(8192):
-            sha256.update(chunk)
-    file_hash = sha256.hexdigest()
 
-    existing_rec = ECGRecord.query.filter_by(file_hash=file_hash).first()
-    if existing_rec:
-        os.remove(temp_path)
-        return jsonify({
-            'message': 'Duplicate ECG file detected. Already processed.',
-            'record': existing_rec.to_dict(),
-            'duplicate': True
-        }), 200
+def patient_digest(patient_id, digest):
+    return hashlib.sha256(f'patient:{patient_id}:{digest}'.encode()).hexdigest()
 
-    # 3. Save permanently and create record
-    ext = file.filename.lower().split('.')[-1] if '.' in file.filename else ''
-    record_id = f"rec_{len(ECGRecord.query.all())}_{int(datetime.datetime.utcnow().timestamp())}"
-    final_path = os.path.join(UPLOAD_FOLDER, f"{record_id}.{ext}")
-    os.replace(temp_path, final_path)
 
-    # Resolve patient linkage
-    if request.user.get('role') == 'patient':
-        patient = Patient.query.get(request.user.get('patientId'))
-    else:
-        patient_ref = request.form.get('patientReferenceId', 'PT-DEFAULT')
-        patient = Patient.query.filter_by(reference_id=patient_ref).first()
-        if not patient and patient_ref != 'PT-DEFAULT':
-            patient = Patient(
-                reference_id=patient_ref,
-                name=request.form.get('patientName', 'Uploaded Patient'),
-                age=int(request.form.get('patientAge', 45)),
-                sex=request.form.get('patientSex', 'Other')
-            )
-            db.session.add(patient)
-            db.session.commit()
+def authorized_batch(func):
+    @wraps(func)
+    def wrapped():
+        data = request.get_json(silent=True)
+        ids = data.get('recordIds') if isinstance(data, dict) else None
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 100 or any(
+                not str(i).isascii() or not str(i).isdigit() or len(str(i)) > 18 for i in ids):
+            return jsonify(error='Select 1 to 100 records'), 400
+        ids = list(dict.fromkeys(map(int, ids)))
+        for key in ids:
+            record = db.session.get(ECGRecord, key)
+            if not record or not check_record_access(record, request.user):
+                return jsonify(error='Record unavailable'), 403
+        return func(ids)
+    return wrapped
 
-    record = ECGRecord(
-        patient_id=patient.id if patient else None,
-        filename=file.filename,
-        file_hash=file_hash,
-        file_path=final_path,
-        category=category,
-        status='queued',
-        progress=0
-    )
-    db.session.add(record)
-    db.session.commit()
-
-    # Log successful upload audit event
-    log = AuditLog(
-        ip_address=get_client_ip(),
-        username=request.user['username'],
-        event_type='upload_ecg',
-        description=f"Uploaded ECG file '{file.filename}' successfully."
-    )
-    db.session.add(log)
-    db.session.commit()
-
-    return jsonify({
-        'record': record.to_dict(),
-        'message': 'ECG successfully uploaded and queued for processing.'
-    }), 201
 
 @app.route('/api/ecg/analyze/batch', methods=['POST'])
 @token_required
-def trigger_batch_analysis():
-    data = request.get_json()
-    if not data or 'recordIds' not in data:
-        return jsonify({'error': 'Missing record IDs for batch analysis'}), 400
-        
-    ids = data['recordIds']
+@authorized_batch
+def trigger_batch_analysis(ids):
+
     triggered = []
-    
+
     for r_id in ids:
-        rec = ECGRecord.query.get(r_id)
-        if rec and rec.status in ['queued', 'failed']:
+        rec = db.session.get(ECGRecord, r_id)
+        if rec and not rec.result and rec.status in ['queued', 'failed']:
             rec.status = 'queued'
             rec.progress = 0
             rec.error_message = None
             db.session.commit()
-            
+
             # Send to queue manager
             queue_manager.add_job(rec.id)
             triggered.append(rec.id)
-            
+
     return jsonify({
         'message': f"Triggered analysis for {len(triggered)} records.",
         'triggeredRecordIds': triggered
@@ -445,7 +469,7 @@ def trigger_batch_analysis():
 @app.route('/api/ecg/status/<record_id>', methods=['GET'])
 @token_required
 def get_status(record_id):
-    rec = ECGRecord.query.get(record_id)
+    rec = db.session.get(ECGRecord, record_id)
     if not rec:
         return jsonify({'error': 'Record not found'}), 404
     if not check_record_access(rec, request.user):
@@ -455,76 +479,78 @@ def get_status(record_id):
 @app.route('/api/ecg/results/<record_id>', methods=['GET'])
 @token_required
 def get_results(record_id):
-    rec = ECGRecord.query.get(record_id)
+    rec = db.session.get(ECGRecord, record_id)
     if not rec:
         return jsonify({'error': 'Record not found'}), 404
     if not check_record_access(rec, request.user):
         return jsonify({'error': 'Forbidden: Access to this record is denied.'}), 403
-        
+
     res = rec.result
     if not res:
         return jsonify({'error': 'Analysis result is not ready or failed.'}), 400
-        
-    patient = Patient.query.get(rec.patient_id)
-    
+
+    patient = db.session.get(Patient, rec.patient_id)
+
     response_data = res.to_dict()
-    if patient:
-        response_data['patient'] = patient.to_dict()
-        
+    response_data['patient'] = patient.to_dict() if patient else dict(name='Unknown', referenceId='Unknown', age=None, sex='Unknown')
+
     return jsonify(response_data), 200
 
 @app.route('/api/ecg/results/compare', methods=['POST'])
 @token_required
-def compare_results():
-    data = request.get_json()
-    if not data or 'recordIds' not in data:
-        return jsonify({'error': 'Missing record IDs to compare'}), 400
-        
-    ids = data['recordIds']
+@authorized_batch
+def compare_results(ids):
+
     comparisons = []
-    
+
     for r_id in ids:
-        rec = ECGRecord.query.get(r_id)
+        rec = db.session.get(ECGRecord, r_id)
         if rec and rec.result:
             res = rec.result
-            patient = Patient.query.get(rec.patient_id)
+            patient = db.session.get(Patient, rec.patient_id)
             item = res.to_dict()
-            if patient:
-                item['patient'] = patient.to_dict()
+            item['patient'] = patient.to_dict() if patient else dict(name='Unknown', referenceId='Unknown')
             comparisons.append(item)
-            
+
     return jsonify(comparisons), 200
 
 @app.route('/api/ecg/delete', methods=['POST'])
 @token_required
-def delete_records():
-    data = request.get_json()
-    if not data or 'recordIds' not in data:
-        return jsonify({'error': 'Missing record IDs for deletion'}), 400
-        
-    ids = data['recordIds']
+@authorized_batch
+def delete_records(ids):
+
     deleted = []
-    
+    paths = set()
+
     for r_id in ids:
-        rec = ECGRecord.query.get(r_id)
+        rec = db.session.get(ECGRecord, r_id)
         if rec:
-            filename = rec.filename
-            if os.path.exists(rec.file_path):
-                os.remove(rec.file_path)
-            
+            if rec.status == 'processing':
+                db.session.rollback()
+                return jsonify(error='Analysis in progress'), 409
+            path = os.path.realpath(rec.file_path)
+            if os.path.dirname(path) == os.path.realpath(UPLOAD_FOLDER):
+                paths.add(path)
+
             db.session.delete(rec)
             deleted.append(r_id)
-            
+
             # Log deletion
             log = AuditLog(
                 ip_address=get_client_ip(),
                 username=request.user['username'],
                 event_type='delete_ecg',
-                description=f"Deleted record {r_id} ({filename})"
+                description=f'Deleted record {r_id}'
             )
             db.session.add(log)
-            
+
     db.session.commit()
+    for path in paths:
+        if os.path.isfile(path) and not ECGRecord.query.filter_by(file_path=path).first():
+            try:
+                os.remove(path)
+            except OSError:
+                app.logger.warning('File cleanup pending for deleted record')
     return jsonify({'message': f"Deleted {len(deleted)} records", 'deletedRecordIds': deleted}), 200
 
 # --- CLINICAL REPORTS GENERATION ---
@@ -532,162 +558,79 @@ def delete_records():
 @app.route('/api/ecg/report/pdf/<record_id>', methods=['GET'])
 @token_required
 def get_pdf_report(record_id):
-    rec = ECGRecord.query.get(record_id)
-    if not rec or not rec.result:
-        return jsonify({'error': 'Record results not available'}), 404
-        
+    rec = db.session.get(ECGRecord, record_id)
+    if not rec:
+        return jsonify(error='No such record'), 404
     if not check_record_access(rec, request.user):
-        return jsonify({'error': 'Forbidden: Access to this report is denied.'}), 403
-        
-    patient = Patient.query.get(rec.patient_id)
+        return jsonify(error='Record unavailable'), 403
+    if not rec.result:
+        return jsonify(error='Record results not available'), 404
+
+    patient = db.session.get(Patient, rec.patient_id)
     pdf_data = generate_pdf_report(rec.result, patient)
-    
+
     return send_file(
         io.BytesIO(pdf_data),
         mimetype='application/pdf',
         as_attachment=True,
-        download_name=f"Report_{patient.reference_id}_{record_id}.pdf"
+        download_name=f"Report_{secure_filename(patient.reference_id) if patient else 'Unknown'}_{rec.id}.pdf"
     )
 
 @app.route('/api/ecg/report/batch/pdf', methods=['POST'])
 @token_required
-def get_batch_pdf_report():
-    data = request.get_json()
-    if not data or 'recordIds' not in data:
-        return jsonify({'error': 'Missing record IDs'}), 400
-        
-    ids = data['recordIds']
-    
-    # We generate a consolidated document containing reports of all records
-    from reportlab.lib.pagesizes import letter
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak
-    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.lib import colors
-    
-    buffer = io.BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=letter, rightMargin=36, leftMargin=36, topMargin=36, bottomMargin=36)
-    story = []
-    
-    styles = getSampleStyleSheet()
-    title_style = ParagraphStyle(
-        'DocTitle', parent=styles['Heading1'], fontSize=20, leading=24, textColor=colors.HexColor('#2563eb'), spaceAfter=15
-    )
-    section_style = ParagraphStyle(
-        'SectionHeading', parent=styles['Heading2'], fontSize=12, leading=16, textColor=colors.HexColor('#1f2937'), spaceBefore=10, spaceAfter=6
-    )
-    body_style = styles['Normal']
-    
-    added = 0
-    for r_id in ids:
-        rec = ECGRecord.query.get(r_id)
-        if not rec or not rec.result:
-            continue
-            
-        patient = Patient.query.get(rec.patient_id)
-        result = rec.result
-        
-        if added > 0:
-            story.append(PageBreak())
-            
-        story.append(Paragraph(f"Batch ECG Report - Page {added+1}", ParagraphStyle('Sub', parent=body_style, textColor=colors.HexColor('#6b7280'), spaceAfter=10)))
-        story.append(Paragraph("ECGenius Clinical Analysis Report", title_style))
-        story.append(Spacer(1, 10))
-        
-        # Patient Info Table
-        patient_data = [
-            [Paragraph("<b>Patient Name:</b>", body_style), Paragraph(patient.name, body_style), 
-             Paragraph("<b>Patient ID:</b>", body_style), Paragraph(patient.reference_id, body_style)],
-            [Paragraph("<b>Age / Sex:</b>", body_style), Paragraph(f"{patient.age} / {patient.sex}", body_style), 
-             Paragraph("<b>Date:</b>", body_style), Paragraph(result.created_at.strftime("%Y-%m-%d %H:%M"), body_style)]
-        ]
-        t = Table(patient_data, colWidths=[100, 160, 100, 160])
-        t.setStyle(TableStyle([
-            ('GRID', (0,0), (-1,-1), 0.5, colors.grey),
-            ('PADDING', (0,0), (-1,-1), 6),
-            ('BACKGROUND', (0,0), (0,-1), colors.whitesmoke),
-            ('BACKGROUND', (2,0), (2,-1), colors.whitesmoke),
-        ]))
-        story.append(t)
-        story.append(Spacer(1, 15))
-        
-        # Assessment Summary
-        story.append(Paragraph("Overall Assessment", section_style))
-        sev_color = '#10b981' if result.overall_severity == 'normal' else '#f59e0b' if result.overall_severity == 'borderline' else '#ef4444'
-        story.append(Paragraph(f"<b>Severity:</b> <font color='{sev_color}'>{result.overall_severity.upper()}</font> (Score: {result.severity_score}/100)", body_style))
-        story.append(Paragraph(f"<b>Summary:</b> {result.summary}", body_style))
-        story.append(Spacer(1, 15))
-        
-        # Metrics Table
-        story.append(Paragraph("Waveform Measurements", section_style))
-        metrics_data = [
-            ["Heart Rate", f"{result.heart_rate} BPM", "QRS Duration", f"{result.qrs_duration} ms"],
-            ["R-R Interval", f"{result.rr_interval} ms", "PR Interval", f"{result.pr_interval} ms"],
-            ["QTc Interval", f"{result.qtc_interval} ms", "HRV (SDNN)", f"{result.hrv_score or '--'} ms"],
-            ["ST Status", f"{result.st_status or 'Normal'}", "Heart Rate Status", f"{result.heart_rate_status or 'Normal'}"]
-        ]
-        t_metrics = Table(metrics_data, colWidths=[130, 130, 130, 130])
-        t_metrics.setStyle(TableStyle([
-            ('GRID', (0,0), (-1,-1), 0.5, colors.grey),
-            ('PADDING', (0,0), (-1,-1), 5),
-            ('BACKGROUND', (0,0), (0,-1), colors.whitesmoke),
-            ('BACKGROUND', (2,0), (2,-1), colors.whitesmoke),
-        ]))
-        story.append(t_metrics)
-        story.append(Spacer(1, 15))
-        
-        # Findings
-        story.append(Paragraph("Detailed Findings", section_style))
-        findings = json.loads(result.findings_json)
-        for idx, f in enumerate(findings):
-            f_sev_color = '#10b981' if f['severity'] == 'normal' else '#f59e0b' if f['severity'] == 'borderline' else '#ef4444'
-            story.append(Paragraph(f"<b>{idx+1}. {f['clinicalTerm']}</b> — <font color='{f_sev_color}'>{f['severity'].upper()}</font> (Confidence: {f['confidence']}%)", body_style))
-            story.append(Paragraph(f"<i>Details:</i> {f.get('details', '') or f['plainLanguage']}", body_style))
-            story.append(Spacer(1, 6))
-            
-        added += 1
-        
-    if added == 0:
-        return jsonify({'error': 'No matching complete reports found'}), 400
-        
-    doc.build(story)
-    buffer.seek(0)
-    
-    return send_file(
-        io.BytesIO(buffer.getvalue()),
-        mimetype='application/pdf',
-        as_attachment=True,
-        download_name=f"Batch_Report_{int(datetime.datetime.utcnow().timestamp())}.pdf"
-    )
+@authorized_batch
+def get_batch_pdf_report(ids):
+
+
+    from PyPDF2 import PdfReader, PdfWriter
+    output = io.BytesIO()
+    writer = PdfWriter()
+    for key in ids:
+        rec = db.session.get(ECGRecord, key)
+        if not rec.result:
+            return jsonify(error='Analysis incomplete'), 409
+        reader = PdfReader(io.BytesIO(generate_pdf_report(rec.result, rec.patient)))
+        for page in reader.pages:
+            writer.add_page(page)
+    writer.write(output)
+    output.seek(0)
+    return send_file(output, mimetype='application/pdf', as_attachment=True, download_name='Batch_Report.pdf')
+
 
 @app.route('/api/ecg/report/csv/<record_id>', methods=['GET'])
 @token_required
 def get_csv_report(record_id):
-    rec = ECGRecord.query.get(record_id)
-    if not rec or not rec.result:
-        return jsonify({'error': 'Record results not available'}), 404
-        
+    rec = db.session.get(ECGRecord, record_id)
+    if not rec:
+        return jsonify(error='No such record'), 404
     if not check_record_access(rec, request.user):
-        return jsonify({'error': 'Forbidden: Access to this report is denied.'}), 403
-        
+        return jsonify(error='Record unavailable'), 403
+    if not rec.result:
+        return jsonify(error='Record results not available'), 404
+
     res = rec.result
     output = io.StringIO()
     writer = csv.writer(output)
-    
+
     # Headers and details
     writer.writerow(["ECG Analysis Export Report"])
     writer.writerow(["Record ID", rec.id])
+    writer.writerow(["Patient reference", "'" + rec.patient.reference_id if rec.patient else "Unknown"])
+    writer.writerow(["Patient name", "'" + rec.patient.name if rec.patient else "Unknown"])
+    writer.writerow(["Source", res.provenance])
+    writer.writerow(["QT Interval (ms)", res.qt_interval])
     writer.writerow(["Date Generated", res.created_at.isoformat()])
     writer.writerow(["Heart Rate (BPM)", res.heart_rate])
     writer.writerow(["Average RR Interval (ms)", res.rr_interval])
     writer.writerow(["PR Interval (ms)", res.pr_interval])
     writer.writerow(["QRS Duration (ms)", res.qrs_duration])
     writer.writerow(["QTc Interval (ms)", res.qtc_interval])
-    writer.writerow(["HRV Score (SDNN)", res.hrv_score])
+    writer.writerow(["RR SD (ms)", res.hrv_score])
     writer.writerow(["ST Segment Status", res.st_status])
     writer.writerow(["Severity Level", res.overall_severity])
-    writer.writerow(["Severity Score", res.severity_score])
-    writer.writerow(["Clinical Summary", res.summary])
-    
+    writer.writerow(["Severity method", "Prototype rule category" if not res.provenance.startswith("Legacy") else "Unverified"])
+    writer.writerow(["Summary", res.summary])
+
     response = make_response(output.getvalue())
     response.headers["Content-Disposition"] = f"attachment; filename=Report_{rec.id}.csv"
     response.headers["Content-type"] = "text/csv"
@@ -696,14 +639,17 @@ def get_csv_report(record_id):
 @app.route('/api/ecg/report/json/<record_id>', methods=['GET'])
 @token_required
 def get_json_report(record_id):
-    rec = ECGRecord.query.get(record_id)
-    if not rec or not rec.result:
-        return jsonify({'error': 'Record results not available'}), 404
-        
+    rec = db.session.get(ECGRecord, record_id)
+    if not rec:
+        return jsonify(error='No such record'), 404
     if not check_record_access(rec, request.user):
-        return jsonify({'error': 'Forbidden: Access to this report is denied.'}), 403
-        
-    return jsonify(rec.result.to_dict()), 200
+        return jsonify(error='Record unavailable'), 403
+    if not rec.result:
+        return jsonify(error='Record results not available'), 404
+
+    response = jsonify(dict(rec.result.to_dict(), patient=rec.patient.to_dict() if rec.patient else None))
+    response.headers['Content-Disposition'] = f'attachment; filename=Report_{rec.id}.json'
+    return response
 
 @app.route('/api/ecg/records', methods=['GET'])
 @token_required
@@ -715,12 +661,14 @@ def get_all_records():
         records = ECGRecord.query.order_by(ECGRecord.created_at.desc()).all()
     results = []
     for r in records:
-        patient = Patient.query.get(r.patient_id)
+        patient = db.session.get(Patient, r.patient_id)
         res = r.result
         results.append({
             'id': r.id,
             'filename': r.filename,
-            'createdAt': r.created_at.isoformat(),
+            'createdAt': r.created_at.isoformat() + 'Z',
+            'analyzedAt': res.created_at.isoformat() + 'Z' if res else None,
+            'provenance': res.provenance if res else None,
             'status': r.status,
             'category': r.category,
             'severity': res.overall_severity if res else 'unknown',
@@ -738,28 +686,37 @@ def get_dashboard_stats():
     total_ecgs = ECGRecord.query.count()
     pending = ECGRecord.query.filter_by(status='queued').count() + ECGRecord.query.filter_by(status='processing').count()
     completed = ECGRecord.query.filter_by(status='complete').count()
-    
-    # Critical cases (severity = abnormal)
-    critical = db.session.query(ECGRecord).join(AnalysisResult).filter(AnalysisResult.overall_severity == 'abnormal').count()
-    
+
+    distribution = dict.fromkeys(('normal', 'borderline', 'abnormal', 'unknown'), 0)
+    for severity, count in db.session.query(AnalysisResult.overall_severity, db.func.count(ECGRecord.id)).select_from(
+            ECGRecord).outerjoin(AnalysisResult).filter(ECGRecord.status == 'complete').group_by(
+                AnalysisResult.overall_severity).all():
+        distribution[severity if severity in distribution else 'unknown'] += count
+    critical = distribution['abnormal']
+
     # Recent Uploads
     recent_records = ECGRecord.query.order_by(ECGRecord.created_at.desc()).limit(5).all()
     recent = []
     for r in recent_records:
-        patient = Patient.query.get(r.patient_id)
+        patient = db.session.get(Patient, r.patient_id)
+        res = r.result
         recent.append({
             'id': r.id,
             'filename': r.filename,
             'status': r.status,
-            'createdAt': r.created_at.isoformat(),
+            'createdAt': r.created_at.isoformat() + 'Z',
+            'analyzedAt': res.created_at.isoformat() + 'Z' if res else None,
+            'provenance': res.provenance if res else None,
             'patientName': patient.name if patient else 'Unknown'
         })
-        
+
     return jsonify({
         'totalECGs': total_ecgs,
         'pendingAnalyses': pending,
         'completedAnalyses': completed,
         'criticalCases': critical,
+        'severityDistribution': distribution,
+        'failedAnalyses': ECGRecord.query.filter_by(status='failed').count(),
         'recentUploads': recent
     }), 200
 
@@ -781,6 +738,8 @@ def get_ptbxl_metrics():
         with open(metrics_path, 'r') as f:
             try:
                 metrics = json.load(f)
+                metrics['sampleUnit'] = 'beat windows with recording-level proxy labels'
+                metrics['limitations'] = 'Historical segment split, test used for validation, active model linkage unknown'
                 return jsonify(metrics), 200
             except Exception as e:
                 return jsonify({'error': f"Failed to parse metrics: {str(e)}"}), 500
@@ -797,39 +756,12 @@ def get_ptbxl_metrics():
 @token_required
 @role_required(['doctor', 'admin'])
 def evaluate_ptbxl():
-    import subprocess
-    import sys
-    
-    # Log the action in audit logs
-    log = AuditLog(
-        ip_address=get_client_ip(),
-        username=request.user['username'],
-        event_type='evaluate_ptbxl',
-        description="Triggered PTB-XL model fine-tuning and evaluation"
-    )
-    db.session.add(log)
-    db.session.commit()
-    
-    try:
-        # Get current python interpreter path
-        python_bin = sys.executable
-        print(f"[API] Running PTB-XL fine-tuning script via {python_bin} train_ptb_xl.py...")
-        res = subprocess.run([python_bin, 'train_ptb_xl.py'], capture_output=True, text=True, check=True)
-        
-        # Read the newly generated metrics
-        metrics_path = os.path.join('outputs', 'ptbxl_metrics.json')
-        if os.path.exists(metrics_path):
-            with open(metrics_path, 'r') as f:
-                metrics = json.load(f)
-            return jsonify(metrics), 200
-        else:
-            return jsonify({'error': 'Evaluation completed but metrics file was not found.'}), 500
-    except subprocess.CalledProcessError as e:
-        print("PTB-XL Evaluation failed:", e.stderr)
-        return jsonify({'error': f"Evaluation failed: {e.stderr}"}), 500
+    return jsonify(error='Disabled. Historical metrics only. Training is offline.'), 410
 
 
 @app.route('/api/ptbxl/confusion-matrix', methods=['GET'])
+@token_required
+@role_required(['doctor', 'admin'])
 def get_ptbxl_confusion_matrix():
     cm_path = os.path.join(os.getcwd(), 'outputs', 'ptbxl_confusion_matrix.png')
     if os.path.exists(cm_path):
@@ -841,5 +773,5 @@ if __name__ == '__main__':
     print("ECG Analysis Platform Backend Starting...")
     print("API Base: http://localhost:8000")
     print("=" * 60)
-    app.run(debug=False, host='0.0.0.0', port=8000)
+    app.run(debug=False, host='127.0.0.1', port=int(os.getenv('PORT', '8000')))
 

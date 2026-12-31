@@ -4,9 +4,10 @@ import { RotateCcw, Download, Share2 } from 'lucide-react';
 
 interface ReportActionsProps {
   onNewAnalysis: () => void;
+  onDownloadPDF?: () => void;
 }
 
-export default function ReportActions({ onNewAnalysis }: ReportActionsProps) {
+export default function ReportActions({ onNewAnalysis, onDownloadPDF }: ReportActionsProps) {
   return (
     <div className="flex items-center gap-2">
       <button
@@ -22,6 +23,8 @@ export default function ReportActions({ onNewAnalysis }: ReportActionsProps) {
         New Analysis
       </button>
       <button
+        onClick={onDownloadPDF}
+        disabled={!onDownloadPDF}
         className="
           h-9 px-4 rounded-lg bg-white border border-border text-text-primary text-xs font-semibold
           flex items-center gap-1.5
@@ -38,10 +41,10 @@ export default function ReportActions({ onNewAnalysis }: ReportActionsProps) {
           flex items-center gap-1.5
           hover:bg-surface active:scale-[0.99] transition-all duration-150
         "
-        id="share-report-btn"
+        disabled title="Sharing is unavailable. Access requires a signed-in account." id="share-report-btn"
       >
         <Share2 className="w-3.5 h-3.5" />
-        Share
+        Sharing unavailable
       </button>
     </div>
   );

@@ -504,6 +504,7 @@ valid_labels = ['N', 'V', 'A', 'L', 'R']
 
 X = []
 y = []
+record_ids = []
 
 for rec_name in RECORDS:
 
@@ -537,6 +538,7 @@ for rec_name in RECORDS:
 
         X.append(norm[start:end])
         y.append(label)
+        record_ids.append(rec_name)
         beats_added += 1
 
     print(f"  Record {rec_name}: {beats_added} beats added")
@@ -558,6 +560,7 @@ for lbl, cnt in zip(unique, counts):
 
 np.save("outputs/X.npy", X)
 np.save("outputs/y.npy", y)
+np.save("outputs/record_ids.npy", record_ids)
 
 print("Dataset Saved!")
 

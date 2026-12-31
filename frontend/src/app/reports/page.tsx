@@ -1,12 +1,14 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { downloadReport } from '@/lib/download-report';
 import { FileText, Download, FileJson, Table, AlertTriangle } from 'lucide-react';
 
 interface ECGReport {
-  id: string;
+  id: number;
   filename: string;
-  createdAt: string;
+  analyzedAt: string;
+  provenance: string;
   status: string;
   category: string;
   severity: string;
@@ -45,61 +47,12 @@ export default function ReportsPage() {
   };
 
   useEffect(() => {
-    fetchReports();
+    void Promise.resolve().then(fetchReports);
   }, []);
 
-  const handleDownloadReport = (recordId: string, format: 'pdf' | 'csv' | 'json', patientRef: string) => {
-    const token = localStorage.getItem('token');
-    const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
-    
-    if (format === 'pdf') {
-      window.open(`${apiBase}/api/ecg/report/pdf/${recordId}?token=${token}`, '_blank');
-      
-      // Secondary fallback
-      fetch(`${apiBase}/api/ecg/report/pdf/${recordId}`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
-      .then(resp => resp.blob())
-      .then(blob => {
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `Report_${patientRef}_${recordId}.pdf`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-      });
-    } else if (format === 'csv') {
-      fetch(`${apiBase}/api/ecg/report/csv/${recordId}`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
-      .then(resp => resp.blob())
-      .then(blob => {
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `Report_${patientRef}_${recordId}.csv`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-      });
-    } else {
-      fetch(`${apiBase}/api/ecg/report/json/${recordId}`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
-      .then(resp => resp.json())
-      .then(json => {
-        const str = JSON.stringify(json, null, 2);
-        const blob = new Blob([str], { type: 'application/json' });
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `Report_${patientRef}_${recordId}.json`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-      });
-    }
+  const handleDownloadReport = (recordId: number, format: 'pdf' | 'csv' | 'json', patientRef: string) => {
+    setError('');
+    downloadReport(recordId, format, patientRef).catch((err: Error) => setError(err.message));
   };
 
   if (isLoading) {
@@ -118,7 +71,7 @@ export default function ReportsPage() {
       <header className="h-14 border-b border-border bg-white flex items-center px-6 flex-shrink-0">
         <h1 className="text-sm font-semibold text-text-primary flex items-center gap-2">
           <FileText className="w-4 h-4 text-primary" />
-          Clinical Reports Ledger
+          Academic reports · legacy measurements may be unreliable
         </h1>
       </header>
 
@@ -158,7 +111,7 @@ export default function ReportsPage() {
                       <td className="px-6 py-4 font-mono text-xs text-text-secondary">{rep.patientRef}</td>
                       <td className="px-6 py-4 font-medium text-text-primary">{rep.patientName}</td>
                       <td className="px-6 py-4 text-text-secondary">
-                        {new Date(rep.createdAt).toLocaleString()}
+                        {new Date(rep.analyzedAt).toLocaleString()}
                       </td>
                       <td className="px-6 py-4">
                         <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider ${
@@ -166,26 +119,26 @@ export default function ReportsPage() {
                           rep.severity === 'abnormal' ? 'bg-red-100 text-red-700' :
                           'bg-amber-100 text-amber-700'
                         }`}>
-                          {rep.severity}
+                          {rep.severity}{rep.provenance?.startsWith('Legacy') && ' (legacy)'}
                         </span>
                       </td>
                       <td className="px-6 py-4 flex justify-end gap-2">
                         <button 
-                          onClick={() => handleDownloadReport(rep.id.replace('rec_', ''), 'pdf', rep.patientRef)}
+                          onClick={() => handleDownloadReport(rep.id, 'pdf', rep.patientRef)}
                           className="p-1.5 text-text-tertiary hover:text-primary transition-colors bg-white border border-border rounded shadow-sm cursor-pointer" 
                           title="Download PDF Summary"
                         >
                           <Download className="w-4 h-4" />
                         </button>
                         <button 
-                          onClick={() => handleDownloadReport(rep.id.replace('rec_', ''), 'csv', rep.patientRef)}
+                          onClick={() => handleDownloadReport(rep.id, 'csv', rep.patientRef)}
                           className="p-1.5 text-text-tertiary hover:text-primary transition-colors bg-white border border-border rounded shadow-sm cursor-pointer" 
                           title="Export CSV Metrics"
                         >
                           <Table className="w-4 h-4" />
                         </button>
                         <button 
-                          onClick={() => handleDownloadReport(rep.id.replace('rec_', ''), 'json', rep.patientRef)}
+                          onClick={() => handleDownloadReport(rep.id, 'json', rep.patientRef)}
                           className="p-1.5 text-text-tertiary hover:text-primary transition-colors bg-white border border-border rounded shadow-sm cursor-pointer" 
                           title="Export JSON Structure"
                         >

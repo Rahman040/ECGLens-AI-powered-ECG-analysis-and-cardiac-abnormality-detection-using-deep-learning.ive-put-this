@@ -111,13 +111,19 @@ class AnalysisResult(db.Model):
     
     created_at = db.Column(db.DateTime, default=datetime.datetime.utcnow)
 
+    @property
+    def provenance(self):
+        return json.loads(self.waveform_json).get('pipeline', 'Legacy result - methods and scores unverified')
+
     def to_dict(self):
         return {
+            'provenance': self.provenance,
             'id': f"analysis_{self.record_id}",
             'recordId': self.record_id,
-            'timestamp': self.created_at.isoformat(),
+            'timestamp': self.created_at.isoformat() + 'Z',
             'overallSeverity': self.overall_severity,
             'severityScore': self.severity_score,
+            'severityMethod': 'legacy unverified' if self.provenance.startswith('Legacy') else 'categorical rule, not risk probability',
             'summary': self.summary,
             'heartRate': self.heart_rate,
             'rrInterval': self.rr_interval,

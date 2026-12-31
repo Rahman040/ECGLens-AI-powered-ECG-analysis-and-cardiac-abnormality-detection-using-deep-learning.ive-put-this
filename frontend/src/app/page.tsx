@@ -15,19 +15,12 @@ export default function Home() {
   const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
-  const [userRole, setUserRole] = useState('');
+  const [account] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('user') || '{}'); }
+    catch { return {}; }
+  });
+  const userRole = account.role;
 
-  useEffect(() => {
-    const userStr = localStorage.getItem('user');
-    if (userStr) {
-      try {
-        const userObj = JSON.parse(userStr);
-        setUserRole(userObj.role);
-      } catch (e) {
-        // ignore
-      }
-    }
-  }, []);
 
   // Fetch results when a specific record is selected for review
   useEffect(() => {
@@ -85,6 +78,7 @@ export default function Home() {
       <Header currentStep={step === 'results' ? 'results' : 'upload'} onReset={handleReset} />
 
       <main className="flex-1 flex flex-col relative overflow-y-auto">
+        {error && <p role="alert" className="text-red-600">{error}</p>}
         {isLoading && (
           <div className="absolute inset-0 bg-white/80 z-50 flex items-center justify-center">
             <div className="flex flex-col items-center gap-3">

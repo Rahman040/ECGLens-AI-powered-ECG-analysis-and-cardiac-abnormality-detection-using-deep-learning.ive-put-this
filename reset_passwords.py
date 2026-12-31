@@ -1,26 +1,30 @@
-import sqlite3
-from werkzeug.security import generate_password_hash, check_password_hash
+"""Interactive, offline local account maintenance. No default credentials."""
+import argparse
+from getpass import getpass
 
-conn = sqlite3.connect('instance/ecgenius.db')
-cur = conn.cursor()
 
-cur.execute('SELECT id, username, role FROM users')
-rows = cur.fetchall()
-print('Users in DB:')
-for row in rows:
-    print('  id=%d username=%s role=%s' % (row[0], row[1], row[2]))
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('username')
+    parser.add_argument('--init-admin', action='store_true', help='Only for a database without an administrator')
+    args = parser.parse_args()
+    from backend import app, db, User
+    with app.app_context():
+        user = User.query.filter_by(username=args.username).first()
+        if args.init_admin:
+            if user or User.query.filter_by(role='admin').first():
+                raise SystemExit('Account or administrator already exists.')
+            user = User(username=args.username, role='admin')
+            db.session.add(user)
+        elif not user:
+            raise SystemExit('Unknown account.')
+        password = getpass('New password (at least 12 characters): ')
+        if len(password) < 12 or password != getpass('Confirm password: '):
+            raise SystemExit('Invalid or mismatched password. Nothing changed.')
+        user.set_password(password)
+        db.session.commit()
+        print('Updated one account. Restart the local service with a new signing key.')
 
-cur.execute('UPDATE users SET password_hash=? WHERE username=?',
-            (generate_password_hash('doctorpassword'), 'doctor'))
-cur.execute('UPDATE users SET password_hash=? WHERE username=?',
-            (generate_password_hash('adminpassword'), 'admin'))
-conn.commit()
 
-cur.execute('SELECT username, password_hash FROM users WHERE username="doctor" OR username="admin"')
-for row in cur.fetchall():
-    expected = 'doctorpassword' if row[0] == 'doctor' else 'adminpassword'
-    result = check_password_hash(row[1], expected)
-    print('%s verify OK: %s' % (row[0], result))
-
-conn.close()
-print('Password reset complete!')
+if __name__ == '__main__':
+    main()

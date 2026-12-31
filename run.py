@@ -35,15 +35,15 @@ print("\nStarting Frontend Server (Port 3000)...")
 print("-" * 70)
 
 frontend_process = subprocess.Popen(
-    ['npm', 'run', 'dev'],
+    ['npm', 'run', 'dev', '--', '--hostname', '127.0.0.1'],
     cwd=os.path.join(script_dir, 'frontend'),
     shell=True
 )
 
 print("\n" + "=" * 70)
-print("SYSTEM READY!")
+print("Startup requested. Wait for both listeners.")
 print("=" * 70)
-print("\nFrontend:   http://localhost:3000")
+print("\nFrontend:   http://127.0.0.1:3000")
 print("Backend:    http://localhost:8000")
 print("\nPress Ctrl+C to stop all services\n")
 print("=" * 70)

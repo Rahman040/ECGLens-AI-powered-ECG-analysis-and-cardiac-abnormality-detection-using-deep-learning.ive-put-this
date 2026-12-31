@@ -1,33 +1,10 @@
 import type { Metadata } from "next";
-import { Inter, Roboto_Mono } from "next/font/google";
 import "./globals.css";
 import AuthWrapper from "@/components/ui/AuthWrapper";
 
-const inter = Inter({
-  variable: "--font-inter",
-  subsets: ["latin"],
-  display: "swap",
-});
-
-const robotoMono = Roboto_Mono({
-  variable: "--font-roboto-mono",
-  subsets: ["latin"],
-  display: "swap",
-});
-
 export const metadata: Metadata = {
-  title: "ECGenius — Clinical ECG Analysis",
-  description:
-    "Enterprise-grade ECG analysis platform. Upload ECG recordings for automated pattern detection, rhythm analysis, and clinical reporting. Supports 12-lead digital signals, scanned documents, and image files.",
-  keywords: [
-    "ECG analysis",
-    "electrocardiogram",
-    "clinical analysis",
-    "cardiac monitoring",
-    "sinus tachycardia",
-    "atrial flutter",
-    "heart rhythm",
-  ],
+  title: "ECGenius — Academic ECG analysis",
+  description: "Experimental measurements and beat classification for digital ECG CSV files.",
 };
 
 export default function RootLayout({
@@ -39,7 +16,7 @@ export default function RootLayout({
     <html
       lang="en"
       data-scroll-behavior="smooth"
-      className={`${inter.variable} ${robotoMono.variable} h-full antialiased`}
+      className="h-full antialiased"
     >
       <body className="flex flex-col bg-background text-foreground font-sans min-h-screen">
         <AuthWrapper>

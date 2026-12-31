@@ -1,4 +1,4 @@
-FROM python:3.10-slim
+FROM python:3.11-slim
 
 # Install system dependencies
 RUN apt-get update && apt-get install -y \
@@ -12,7 +12,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
+COPY backend.py models.py queue_manager.py validator.py ./
+COPY outputs/ptbxl_metrics.json outputs/ptbxl_confusion_matrix.png ./outputs/
 
 EXPOSE 8000
 

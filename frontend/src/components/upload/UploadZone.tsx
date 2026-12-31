@@ -75,7 +75,7 @@ export default function UploadZone({ onStartAnalysis }: UploadZoneProps) {
             Upload ECG Recording
           </h1>
           <p className="text-sm text-text-secondary">
-            Drop your file to begin clinical analysis
+            Drop your file to begin academic analysis
           </p>
         </div>
 
@@ -116,7 +116,7 @@ export default function UploadZone({ onStartAnalysis }: UploadZoneProps) {
 
               {/* Accepted formats */}
               <div className="flex flex-wrap items-center justify-center gap-1.5 mt-2">
-                {['.csv', '.xml', '.edf', '.pdf', '.jpg', '.png'].map(ext => (
+                {['.csv'].map(ext => (
                   <span
                     key={ext}
                     className="mono-value text-[10px] px-1.5 py-0.5 rounded bg-white border border-border text-text-tertiary"
@@ -222,9 +222,9 @@ export default function UploadZone({ onStartAnalysis }: UploadZoneProps) {
         {/* Bottom features strip */}
         <div className="flex items-center justify-center gap-6 mt-8">
           {[
-            { icon: <Shield className="w-3.5 h-3.5" />, text: 'HIPAA Compliant' },
-            { icon: <Zap className="w-3.5 h-3.5" />, text: '500 Hz Normalization' },
-            { icon: <Database className="w-3.5 h-3.5" />, text: 'Universal Port' },
+            { icon: <Shield className="w-3.5 h-3.5" />, text: 'Academic prototype' },
+            { icon: <Zap className="w-3.5 h-3.5" />, text: 'Sampling metadata supported' },
+            { icon: <Database className="w-3.5 h-3.5" />, text: 'Digital CSV' },
           ].map((feature) => (
             <div
               key={feature.text}

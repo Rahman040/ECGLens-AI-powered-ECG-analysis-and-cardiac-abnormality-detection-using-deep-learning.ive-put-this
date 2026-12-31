@@ -1,8 +1,12 @@
+"""Offline weak-label research only. No independent validation of existing weights."""
+from offline import offline_run, ptb_indices
+if __name__ != '__main__':
+    raise RuntimeError('Offline training scripts cannot be imported')
+run = offline_run()
+
 import os
 import ast
 import json
-import zipfile
-import h5py
 import numpy as np
 import pandas as pd
 import wfdb
@@ -11,156 +15,13 @@ import seaborn as sns
 from scipy.signal import resample, butter, filtfilt, iirnotch, find_peaks
 import pywt
 from sklearn.preprocessing import MinMaxScaler
-from sklearn.model_selection import train_test_split
 from sklearn.metrics import classification_report, confusion_matrix
 
-print("="*80)
-print("PTB-XL ECG Dataset Model Fine-Tuning Pipeline")
-print("="*80 + "\n")
-
-# Path Configuration
 METADATA_DIR = 'ptb_xl_temp'
-RECORDS_DIR = os.path.join(METADATA_DIR, 'records100')
-OUTPUTS_DIR = 'outputs'
-PLOTS_DIR = 'plots'
-MODELS_DIR = 'models'
+OUTPUTS_DIR = run / 'outputs'
+PLOTS_DIR = run / 'plots'
 
-os.makedirs(OUTPUTS_DIR, exist_ok=True)
-os.makedirs(PLOTS_DIR, exist_ok=True)
 
-# 1. Build and Load Model Programmatically
-def load_model():
-    try:
-        import tensorflow as tf
-        from tensorflow.keras.models import Sequential
-        from tensorflow.keras.layers import Conv1D, BatchNormalization, MaxPooling1D, Dropout, LSTM, Dense, Input
-    except ImportError:
-        print("[ERROR] TensorFlow not installed!")
-        return None
-
-    num_classes = 5
-    
-    print("[INFO] Rebuilding sequential CNN-LSTM model...")
-    model = Sequential([
-        Input(shape=(256, 1)),
-        Conv1D(64, kernel_size=5, activation='relu', padding='same', name='conv1d'),
-        BatchNormalization(name='batch_normalization'),
-        MaxPooling1D(pool_size=2, name='max_pooling1d'),
-        Dropout(0.2, name='dropout'),
-        Conv1D(128, kernel_size=5, activation='relu', padding='same', name='conv1d_1'),
-        BatchNormalization(name='batch_normalization_1'),
-        MaxPooling1D(pool_size=2, name='max_pooling1d_1'),
-        Dropout(0.2, name='dropout_1'),
-        Conv1D(256, kernel_size=3, activation='relu', padding='same', name='conv1d_2'),
-        BatchNormalization(name='batch_normalization_2'),
-        MaxPooling1D(pool_size=2, name='max_pooling1d_2'),
-        Dropout(0.2, name='dropout_2'),
-        LSTM(128, return_sequences=False, name='lstm'),
-        Dropout(0.3, name='dropout_3'),
-        Dense(64, activation='relu', name='dense'),
-        Dropout(0.3, name='dropout_4'),
-        Dense(num_classes, activation='softmax', name='dense_1')
-    ])
-    
-    model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=0.0003), loss='categorical_crossentropy', metrics=['accuracy'])
-    
-    # Load weights
-    model_keras_path = os.path.join(MODELS_DIR, 'ecg_cnn_lstm.keras')
-    if not os.path.exists(model_keras_path):
-        model_keras_path = os.path.join(MODELS_DIR, 'best_model.keras')
-        
-    if os.path.exists(model_keras_path):
-        print(f"[INFO] Extracting weights from {model_keras_path}...")
-        temp_weights = os.path.join(MODELS_DIR, 'temp_train_weights.h5')
-        if os.path.exists(temp_weights):
-            os.remove(temp_weights)
-            
-        with zipfile.ZipFile(model_keras_path, 'r') as z:
-            z.extract('model.weights.h5', MODELS_DIR)
-            os.rename(os.path.join(MODELS_DIR, 'model.weights.h5'), temp_weights)
-            
-        f = h5py.File(temp_weights, 'r')
-        def set_layer_weights(layer_name, weight_dataset_names):
-            layer = model.get_layer(layer_name)
-            w_list = []
-            for dname in weight_dataset_names:
-                dataset_path = f"layers/{layer_name}/vars/{dname}"
-                if layer_name == 'lstm':
-                    dataset_path = f"layers/lstm/cell/vars/{dname}"
-                w_list.append(np.array(f[dataset_path]))
-            layer.set_weights(w_list)
-            
-        set_layer_weights('conv1d', ['0', '1'])
-        set_layer_weights('batch_normalization', ['0', '1', '2', '3'])
-        set_layer_weights('conv1d_1', ['0', '1'])
-        set_layer_weights('batch_normalization_1', ['0', '1', '2', '3'])
-        set_layer_weights('conv1d_2', ['0', '1'])
-        set_layer_weights('batch_normalization_2', ['0', '1', '2', '3'])
-        set_layer_weights('lstm', ['0', '1', '2'])
-        set_layer_weights('dense', ['0', '1'])
-        set_layer_weights('dense_1', ['0', '1'])
-        
-        f.close()
-        if os.path.exists(temp_weights):
-            os.remove(temp_weights)
-            
-        print("[SUCCESS] Loaded model weights successfully.")
-        return model
-    else:
-        print("[ERROR] Model weights file not found!")
-        return None
-
-# Save Model weights to Keras 3 format (.keras is a ZIP archive of config.json, model.weights.h5, etc.)
-def save_model_weights(model, file_path):
-    print(f"[INFO] Saving updated model weights to {file_path}...")
-    temp_weights = os.path.join(MODELS_DIR, 'temp_saved_weights.h5')
-    if os.path.exists(temp_weights):
-        os.remove(temp_weights)
-        
-    f = h5py.File(temp_weights, 'w')
-    
-    # Helper to save layer weights
-    def save_layer_weights(layer_name, weights):
-        for idx, w in enumerate(weights):
-            dname = f"layers/{layer_name}/vars/{idx}"
-            if layer_name == 'lstm':
-                dname = f"layers/lstm/cell/vars/{idx}"
-            f.create_dataset(dname, data=w)
-            
-    for layer in model.layers:
-        if len(layer.get_weights()) > 0:
-            save_layer_weights(layer.name, layer.get_weights())
-            
-    f.close()
-    
-    # Zip it up to match Keras 3 file structure
-    temp_zip = file_path + ".temp"
-    if os.path.exists(temp_zip):
-        os.remove(temp_zip)
-        
-    # Read config.json from original model.keras if available, or write a minimal config.json
-    original_keras = os.path.join(MODELS_DIR, 'ecg_cnn_lstm.keras')
-    config_data = b'{"class_name": "Sequential", "config": {}}'
-    if os.path.exists(original_keras):
-        try:
-            with zipfile.ZipFile(original_keras, 'r') as z:
-                config_data = z.read('config.json')
-        except:
-            pass
-            
-    with zipfile.ZipFile(temp_zip, 'w') as z:
-        z.write(temp_weights, 'model.weights.h5')
-        z.writestr('config.json', config_data)
-        
-    if os.path.exists(temp_weights):
-        os.remove(temp_weights)
-        
-    if os.path.exists(file_path):
-        os.remove(file_path)
-    os.rename(temp_zip, file_path)
-    print("[SUCCESS] Model weights saved successfully.")
-
-# Preprocessing Helpers (matching main.py)
 def bandpass_filter(sig, lowcut=0.5, highcut=40, fs=360, order=4):
     nyquist = 0.5 * fs
     low = lowcut / nyquist
@@ -214,18 +75,22 @@ def run_fine_tuning():
     
     selected_records = []
     
-    # 1. Select up to 100 records per class
+    # Select up to 30 unambiguous records per proxy class
     for label, code in targets.items():
-        matching = df[df['scp_dict'].apply(lambda d: d.get(code, 0.0) == 100.0)]
+        matching = df[df['scp_dict'].apply(lambda d: d.get(code, 0.0) == 100.0 and
+            sum(d.get(target, 0.0) == 100.0 for target in targets.values()) == 1)]
         # Sample up to 30 records
         limit = 30
         sampled = matching.head(limit).copy()
-        sampled['ground_truth'] = label
+        sampled['proxy_label'] = label
         selected_records.append(sampled)
         print(f"[INFO] Selected {len(sampled)} records for class: {label}")
         
     eval_df = pd.concat(selected_records).reset_index(drop=True)
     
+    eval_df = eval_df.drop_duplicates('ecg_id', keep=False)
+    if eval_df[['patient_id', 'strat_fold']].isna().any().any():
+        raise ValueError('Patient and fold metadata required.')
     # 2. Download files dynamically
     print("\n[INFO] Checking/downloading signal records from PhysioNet...")
     for idx, row in eval_df.iterrows():
@@ -247,6 +112,7 @@ def run_fine_tuning():
     print("\n[INFO] Extracting and segmenting beats from signals...")
     X_list = []
     y_list = []
+    folds, patients = [], []
     
     for idx, row in eval_df.iterrows():
         local_path = os.path.join(METADATA_DIR, row['filename_lr'])
@@ -269,9 +135,13 @@ def run_fine_tuning():
             end = r_peak + 128
             if start >= 0 and end <= len(norm_sig):
                 beat = norm_sig[start:end]
+                if not np.all(np.isfinite(beat)) or np.max(np.abs(beat)) == 0:
+                    continue
                 beat = beat.astype('float32') / np.max(np.abs(beat))
                 X_list.append(beat)
-                y_list.append(row['ground_truth'])
+                y_list.append(row['proxy_label'])
+                folds.append(row['strat_fold'])
+                patients.append(row['patient_id'])
                 
     X_all = np.array(X_list)[..., np.newaxis]
     y_all = np.array(y_list)
@@ -284,21 +154,16 @@ def run_fine_tuning():
     import tensorflow as tf
     y_categorical = tf.keras.utils.to_categorical(y_encoded, num_classes=5)
     
-    # 4. Stratified Split (80% Train, 20% Test)
-    X_train, X_test, y_train, y_test = train_test_split(
-        X_all, y_categorical,
-        test_size=0.20,
-        random_state=42,
-        stratify=y_encoded
-    )
-    
-    print(f"[INFO] Split: {len(X_train)} Train beats, {len(X_test)} Test beats.")
-    
-    # Load ML Model
-    model = load_model()
+    train, val, test = ptb_indices(folds, patients)
+    X_train, X_val, X_test = X_all[train], X_all[val], X_all[test]
+    y_train, y_val, y_test = y_categorical[train], y_categorical[val], y_categorical[test]
+    if len(set(y_encoded[train])) != 5:
+        raise ValueError('Need training data for all classes')
+    from queue_manager import model
     if model is None:
-        print("[ERROR] Cannot load pre-trained model!")
-        return
+        raise RuntimeError('Missing model')
+    model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=0.0003),
+                  loss='categorical_crossentropy', metrics=['accuracy'])
 
     # Compute class weights for balancing
     from sklearn.utils.class_weight import compute_class_weight
@@ -316,18 +181,18 @@ def run_fine_tuning():
         X_train, y_train,
         epochs=25,
         batch_size=32,
-        validation_data=(X_test, y_test),
+        validation_data=(X_val, y_val),
         class_weight=class_weight_dict,
         verbose=1
     )
     
     # Save fine-tuned weights
-    save_model_weights(model, os.path.join(MODELS_DIR, 'ecg_cnn_lstm.keras'))
+    model.save(str(run / 'models' / 'experimental.keras'))
     
     # 6. Evaluate on the Test Split
-    print("\n[INFO] Evaluating on unseen PTB-XL test beats...")
+    print("\n[INFO] Evaluating on fold 10 recording-label proxies (prior model exposure unknown)...")
     test_loss, test_acc = model.evaluate(X_test, y_test, verbose=0)
-    print(f"[RESULT] Test Accuracy: {test_acc*100:.2f}%")
+    print(f"[RESULT] Proxy agreement: {test_acc*100:.2f}%")
     
     # Run predictions
     y_pred_probs = model.predict(X_test, verbose=0)
@@ -343,8 +208,8 @@ def run_fine_tuning():
     # Plot and save confusion matrix
     plt.figure(figsize=(7, 5.5))
     sns.heatmap(cm, annot=True, fmt='d', cmap='Blues', xticklabels=classes_labels, yticklabels=classes_labels)
-    plt.title(f'PTB-XL Test Split Confusion Matrix (Accuracy: {test_acc*100:.2f}%)')
-    plt.ylabel('True Class')
+    plt.title(f'PTB-XL proxy matrix (agreement: {test_acc*100:.2f}%)')
+    plt.ylabel('Recording proxy')
     plt.xlabel('Predicted Class')
     
     cm_path = os.path.join(OUTPUTS_DIR, 'ptbxl_confusion_matrix.png')
@@ -354,8 +219,8 @@ def run_fine_tuning():
     # Save to plots directory too
     plt.figure(figsize=(7, 5.5))
     sns.heatmap(cm, annot=True, fmt='d', cmap='Blues', xticklabels=classes_labels, yticklabels=classes_labels)
-    plt.title(f'PTB-XL Test Split Confusion Matrix (Accuracy: {test_acc*100:.2f}%)')
-    plt.ylabel('True Class')
+    plt.title(f'PTB-XL proxy matrix (agreement: {test_acc*100:.2f}%)')
+    plt.ylabel('Recording proxy')
     plt.xlabel('Predicted Class')
     plt.savefig(os.path.join(PLOTS_DIR, 'ptbxl_confusion_matrix.png'), dpi=300, bbox_inches='tight')
     plt.close()
@@ -378,6 +243,8 @@ def run_fine_tuning():
             'support': int(report[name]['support'])
         }
         
+    metrics['limitations'] = 'Recording-level proxies. Prior model exposure unknown.'
+    np.savez(run / 'predictions.npz', proxy=y_true_indices, predicted=y_pred, folds=folds)
     metrics_path = os.path.join(OUTPUTS_DIR, 'ptbxl_metrics.json')
     with open(metrics_path, 'w') as f:
         json.dump(metrics, f, indent=4)

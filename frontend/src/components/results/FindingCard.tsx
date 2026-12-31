@@ -41,7 +41,9 @@ export default function FindingCard({ finding, index }: FindingCardProps) {
         </div>
 
         <div className="flex flex-col items-end gap-1 flex-shrink-0">
-          <MonoValue value={`${finding.confidence}%`} size="sm" className="text-text-tertiary" />
+          {finding.confidence != null && (
+            <MonoValue value={`${finding.confidence}%`} size="sm" className="text-text-tertiary" />
+          )}
           {expanded ? (
             <ChevronUp className="w-3.5 h-3.5 text-text-tertiary" />
           ) : (
@@ -74,8 +76,8 @@ export default function FindingCard({ finding, index }: FindingCardProps) {
               ))}
             </div>
 
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] text-text-tertiary">Confidence</span>
+            {finding.confidence != null && <div className="flex items-center gap-2">
+              <span className="text-[10px] text-text-tertiary">Uncalibrated score</span>
               <div className="w-16 h-1.5 bg-border rounded-full overflow-hidden">
                 <div
                   className="h-full bg-primary rounded-full animate-fill-bar"
@@ -83,7 +85,7 @@ export default function FindingCard({ finding, index }: FindingCardProps) {
                 />
               </div>
               <MonoValue value={`${finding.confidence}%`} size="sm" className="text-text-secondary !text-[10px]" />
-            </div>
+            </div>}
           </div>
         </div>
       )}

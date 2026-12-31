@@ -1,9 +1,13 @@
 import os
+from offline import offline_run, grouped_indices
+if __name__ != '__main__':
+    raise RuntimeError('Offline training scripts cannot be imported')
+run = offline_run()
 import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
 
-from sklearn.model_selection import train_test_split
+
 from sklearn.preprocessing import LabelEncoder
 from sklearn.utils.class_weight import compute_class_weight
 from sklearn.metrics import classification_report, confusion_matrix
@@ -19,9 +23,6 @@ from tensorflow.keras.callbacks import (
 )
 from tensorflow.keras.utils import to_categorical
 
-os.makedirs("plots",   exist_ok=True)
-os.makedirs("outputs", exist_ok=True)
-os.makedirs("models",  exist_ok=True)
 
 # =========================================================
 # STEP 1 — LOAD DATASET
@@ -69,21 +70,11 @@ print("Num Classes:", num_classes)
 # STEP 3 — TRAIN / VAL / TEST SPLIT  (70 / 15 / 15)
 # =========================================================
 
-X_train, X_temp, y_train, y_temp = train_test_split(
-    X, y_cat,
-    test_size=0.30,
-    random_state=42,
-    stratify=y_encoded
-)
-
-y_encoded_temp = np.argmax(y_temp, axis=1)
-
-X_val, X_test, y_val, y_test = train_test_split(
-    X_temp, y_temp,
-    test_size=0.50,
-    random_state=42,
-    stratify=y_encoded_temp
-)
+groups = np.load("outputs/record_ids.npy")[mask]
+train, val, test = grouped_indices(groups, y_encoded)
+X_train, X_val, X_test = X[train], X[val], X[test]
+y_train, y_val, y_test = y_cat[train], y_cat[val], y_cat[test]
+np.savez(run / 'split.npz', groups=groups, train=train, val=val, test=test)
 
 print(f"\nTrain : {X_train.shape[0]} samples")
 print(f"Val   : {X_val.shape[0]} samples")
@@ -198,7 +189,7 @@ callbacks = [
 
     # Save best model
     ModelCheckpoint(
-        filepath='models/best_model.keras',
+        filepath=str(run / 'models/best_model.keras'),
         monitor='val_loss',
         save_best_only=True,
         verbose=1
@@ -253,7 +244,7 @@ axes[1].grid(alpha=0.3)
 
 plt.suptitle("CNN + LSTM Training Curves", fontsize=14, fontweight='bold')
 plt.tight_layout()
-plt.savefig("plots/training_curves.png", dpi=150)
+plt.savefig(str(run / 'plots/training_curves.png'), dpi=150)
 plt.show()
 
 # =========================================================
@@ -290,7 +281,7 @@ plt.title("Confusion Matrix", fontsize=14, fontweight='bold')
 plt.xlabel("Predicted Label")
 plt.ylabel("True Label")
 plt.tight_layout()
-plt.savefig("plots/confusion_matrix.png", dpi=150)
+plt.savefig(str(run / 'plots/confusion_matrix.png'), dpi=150)
 plt.show()
 
 # =========================================================
@@ -308,18 +299,18 @@ print(classification_report(
 # STEP 12 — SAVE FINAL MODEL + ENCODER
 # =========================================================
 
-model.save("models/ecg_cnn_lstm.keras")
+model.save(str(run / 'models/ecg_cnn_lstm.keras'))
 
-np.save("models/label_classes.npy", encoder.classes_)
+np.save(str(run / 'models/label_classes.npy'), encoder.classes_)
 
 print("\n====================================")
 print("TRAINING COMPLETE")
 print("====================================")
 print("Saved:")
-print("  models/ecg_cnn_lstm.keras")
-print("  models/label_classes.npy")
-print("  models/best_model.keras")
+print("  Run directory / models/ecg_cnn_lstm.keras")
+print("  Run directory / models/label_classes.npy")
+print("  Run directory / models/best_model.keras")
 print("Plots:")
-print("  plots/training_curves.png")
-print("  plots/confusion_matrix.png")
+print("  Run directory / plots/training_curves.png")
+print("  Run directory / plots/confusion_matrix.png")
 print("====================================")

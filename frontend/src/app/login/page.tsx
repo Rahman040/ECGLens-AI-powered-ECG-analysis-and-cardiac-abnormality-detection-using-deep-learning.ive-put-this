@@ -1,11 +1,11 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { useState } from 'react';
+
 import { Activity, ShieldAlert, Lock, User as UserIcon, UserCheck, Stethoscope, HeartHandshake } from 'lucide-react';
 
 export default function LoginPage() {
-  const router = useRouter();
+
   const [role, setRole] = useState<'doctor' | 'patient'>('doctor');
   const [isRegistering, setIsRegistering] = useState(false);
   const [username, setUsername] = useState('');
@@ -19,13 +19,6 @@ export default function LoginPage() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-
-  useEffect(() => {
-    const token = localStorage.getItem('token');
-    if (token) {
-      router.push('/');
-    }
-  }, [router]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -47,13 +40,9 @@ export default function LoginPage() {
       
       if (isRegistering) {
         // Handle Registration
-        const registerUrl = role === 'patient' 
-          ? `${apiBase}/api/auth/register/patient` 
-          : `${apiBase}/api/auth/register/doctor`;
-        
-        const payload = role === 'patient' 
-          ? { username, password, name, age: parseInt(age) || 40, sex }
-          : { username, password };
+        if (role !== 'patient') throw new Error('Administrator approval required.');
+        const registerUrl = apiBase + '/api/auth/register/patient';
+        const payload = { username, password, name, age: parseInt(age), sex };
 
         const response = await fetch(registerUrl, {
           method: 'POST',
@@ -86,9 +75,7 @@ export default function LoginPage() {
 
         localStorage.setItem('token', data.token);
         localStorage.setItem('user', JSON.stringify(data.user));
-        
-        // Use replace to avoid back-button returning to login
-        router.replace('/');
+        window.location.replace('/');
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'An error occurred.');
@@ -108,7 +95,7 @@ export default function LoginPage() {
           ECG<span className="text-primary font-medium">enius</span>
         </h1>
         <p className="text-sm text-slate-400">
-          Full-Stack Arrhythmia Diagnostic & Cardiac Risk Management Platform
+          Academic ECG analysis and experimental heartbeat classification
         </p>
       </div>
 
@@ -118,7 +105,7 @@ export default function LoginPage() {
         <div className="grid grid-cols-2 gap-2 bg-slate-950/80 p-1 rounded-xl border border-white/5">
           <button
             type="button"
-            onClick={() => { setRole('doctor'); setError(''); }}
+            onClick={() => { setRole('doctor'); setIsRegistering(false); setError(''); }}
             className={`flex items-center justify-center gap-2 py-2.5 rounded-lg text-xs font-semibold tracking-wide transition-all ${
               role === 'doctor' 
                 ? 'bg-primary text-white shadow-md shadow-primary/15' 
@@ -161,9 +148,11 @@ export default function LoginPage() {
             LOG IN
           </button>
           <button
+            disabled={role !== 'patient'}
+            title={role === 'patient' ? 'Patient registration' : 'Staff accounts require an administrator'}
             type="button"
             onClick={() => {
-              setIsRegistering(true);
+              setIsRegistering(role === 'patient');
               setError('');
               setSuccess('');
             }}
@@ -174,7 +163,7 @@ export default function LoginPage() {
             }`}
           >
             <UserIcon className="w-3.5 h-3.5" />
-            SIGN UP
+            {role === "patient" ? "SIGN UP" : "STAFF BY ADMIN"}
           </button>
         </div>
 
@@ -309,7 +298,7 @@ export default function LoginPage() {
           </button>
         </form>
 
-        <div className="text-center pt-2">
+        <div className="text-center pt-2" hidden={role !== "patient"}>
           <button
             type="button"
             onClick={() => {
@@ -329,7 +318,7 @@ export default function LoginPage() {
 
         <div className="border-t border-white/10 pt-4 text-center">
           <p className="text-[10px] text-slate-500 leading-relaxed">
-            HIPAA-compliant and secure. All user events, file validation actions, and diagnosis outcomes are encrypted in the audit logs.
+            Academic prototype for de-identified ECGs. Audit entries are stored in plain text. Staff accounts require an administrator.
           </p>
         </div>
       </div>

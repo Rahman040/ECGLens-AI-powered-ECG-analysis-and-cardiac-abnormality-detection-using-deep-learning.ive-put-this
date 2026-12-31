@@ -4,6 +4,10 @@ Trains a CNN-LSTM model for cardiac arrhythmia classification
 """
 
 import os
+from offline import offline_run, grouped_indices
+if __name__ != '__main__':
+    raise RuntimeError('Offline training scripts cannot be imported')
+run = offline_run()
 import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
@@ -28,7 +32,7 @@ except ImportError as e:
     print(f"   Error: {e}")
     exit(1)
 
-from sklearn.model_selection import train_test_split
+
 from sklearn.preprocessing import LabelEncoder
 from sklearn.utils.class_weight import compute_class_weight
 from sklearn.metrics import classification_report, confusion_matrix
@@ -38,9 +42,6 @@ print("🧠 ECG Model Training Pipeline")
 print("="*70 + "\n")
 
 # Create directories
-os.makedirs("plots", exist_ok=True)
-os.makedirs("outputs", exist_ok=True)
-os.makedirs("models", exist_ok=True)
 
 # =========================================================
 # STEP 1 — LOAD DATASET
@@ -98,20 +99,19 @@ print(f"   Classes: {list(le.classes_)}")
 print(f"\n✂️  STEP 3: Splitting Data...")
 print("-" * 70)
 
-X_train, X_test, y_train, y_test = train_test_split(
-    X, y_categorical,
-    test_size=0.2,
-    random_state=42,
-    stratify=y_encoded
-)
+groups = np.load("outputs/record_ids.npy")[::10][mask]
+train, val, test = grouped_indices(groups, y_encoded)
+X_train, X_val, X_test = X[train], X[val], X[test]
+y_train, y_val, y_test = y_categorical[train], y_categorical[val], y_categorical[test]
+np.savez(run / 'split.npz', groups=groups, train=train, val=val, test=test)
 
 print(f"✅ Data split completed")
 print(f"   Training: {X_train.shape[0]} samples")
 print(f"   Testing:  {X_test.shape[0]} samples")
 
-# Normalize
-X_train = X_train.astype('float32') / np.max(np.abs(X_train))
-X_test = X_test.astype('float32') / np.max(np.abs(X_test))
+scale = np.max(np.abs(X_train))
+X_train, X_val, X_test = [a.astype('float32') / scale for a in (X_train, X_val, X_test)]
+X_val = X_val[..., None]
 
 # Reshape for LSTM
 X_train = X_train.reshape(X_train.shape[0], X_train.shape[1], 1)
@@ -190,7 +190,7 @@ print("-" * 70)
 
 callbacks = [
     EarlyStopping(monitor='val_loss', patience=5, restore_best_weights=True),
-    ModelCheckpoint('models/best_model.h5', monitor='val_accuracy', save_best_only=True),
+    ModelCheckpoint(str(run / 'models/best_model.h5'), monitor='val_accuracy', save_best_only=True),
     ReduceLROnPlateau(monitor='val_loss', factor=0.5, patience=3, min_lr=1e-6)
 ]
 
@@ -198,7 +198,7 @@ history = model.fit(
     X_train, y_train,
     batch_size=32,
     epochs=3,
-    validation_split=0.2,
+    validation_data=(X_val, y_val),
     class_weight=class_weights_dict,
     callbacks=callbacks,
     verbose=1
@@ -236,14 +236,14 @@ print(f"\n💾 STEP 8: Saving Results...")
 print("-" * 70)
 
 # Save label classes
-np.save('models/label_classes.npy', le.classes_)
+np.save(str(run / 'models/label_classes.npy'), le.classes_)
 print(f"✅ Label classes saved")
 
 # Save model architecture
 model_json = model.to_json()
-with open('models/model_architecture.json', 'w') as f:
+with open(str(run / 'models/model_architecture.json'), 'w') as f:
     f.write(model_json)
-print(f"✅ Model saved to: models/best_model.h5")
+print(f"✅ Model saved under run directory: models/best_model.h5")
 
 # =========================================================
 # STEP 9 — GENERATE PLOTS
@@ -287,8 +287,8 @@ axes[1, 1].set_ylabel('Number of Samples')
 axes[1, 1].grid(True, alpha=0.3)
 
 plt.tight_layout()
-plt.savefig('plots/training_results.png', dpi=300, bbox_inches='tight')
-print(f"✅ Plot saved to: plots/training_results.png")
+plt.savefig(str(run / 'plots/training_results.png'), dpi=300, bbox_inches='tight')
+print(f"✅ Plot saved under run directory: plots/training_results.png")
 
 print("\n" + "="*70)
 print("✨ TRAINING COMPLETE!")
@@ -297,7 +297,7 @@ print(f"\n📊 Summary:")
 print(f"   Model:     CNN-LSTM")
 print(f"   Accuracy:  {test_accuracy*100:.2f}%")
 print(f"   Classes:   {', '.join(le.classes_)}")
-print(f"   Best Model: models/best_model.h5")
+print(f"   Best model under run directory: models/best_model.h5")
 print(f"\n🚀 Model is ready for predictions!")
 print(f"   Use API: POST http://localhost:8000/api/predict")
 print("\n" + "="*70 + "\n")

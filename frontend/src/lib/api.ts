@@ -1,84 +1,36 @@
-import type {
-  UploadResponse,
-  AnalysisStatus,
-  AnalysisResult,
-} from './types';
+import type { UploadResponse, AnalysisStatus, AnalysisResult } from './types';
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+export const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
-/* ── Upload File ─────────────────────────────────────── */
-export async function uploadFile(
-  file: File,
-  onProgress?: (progress: number) => void
-): Promise<UploadResponse> {
-  const formData = new FormData();
-  formData.append('file', file);
-
-  // Simulate progress
-  let progress = 0;
-  const progressInterval = setInterval(() => {
-    progress = Math.min(progress + Math.random() * 25, 90);
-    onProgress?.(progress);
-  }, 200);
-
-  const response = await fetch(`${API_BASE}/api/upload`, {
-    method: 'POST',
-    body: formData,
+async function call(path: string, init: RequestInit = {}) {
+  const response = await fetch(API_BASE + '/api/ecg/' + path, {
+    ...init,
+    headers: {...init.headers, Authorization: 'Bearer ' + localStorage.getItem('token')},
   });
+  if (!response.ok) throw new Error('ECG request failed (HTTP ' + response.status + ')');
+  return response.json();
+}
 
-  clearInterval(progressInterval);
+export async function uploadFile(file: File, onProgress?: (n: number) => void): Promise<UploadResponse> {
+  const body = new FormData();
+  body.append('file', file);
+  const {record,message} = await call('upload', {method:'POST', body});
   onProgress?.(100);
-
-  if (!response.ok) {
-    throw new Error('Upload failed: Server returned ' + response.status);
-  }
-
-  return await response.json();
+  return {fileId:String(record.id), message, detectedType:record.category, status:'accepted'};
 }
 
-/* ── Start Analysis ──────────────────────────────────── */
-export async function startAnalysis(fileId: string): Promise<{ analysisId: string }> {
-  const response = await fetch(`${API_BASE}/api/analyze/${fileId}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-  });
-
-  if (!response.ok) {
-    throw new Error('Analysis failed: Server returned ' + response.status);
-  }
-
-  const data = await response.json();
-  return { analysisId: data.analysisId };
+export async function startAnalysis(fileId: string) {
+  await call('analyze/batch', {method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({recordIds:[fileId]})});
+  return {analysisId:fileId};
 }
 
-/* ── Poll Analysis Status ────────────────────────────── */
-export async function getAnalysisStatus(analysisId: string): Promise<AnalysisStatus> {
-  const response = await fetch(`${API_BASE}/api/analysis/${analysisId}/status`);
-
-  if (!response.ok) {
-    throw new Error('Failed to get status: Server returned ' + response.status);
-  }
-
-  const data = await response.json();
-  return {
-    id: analysisId,
-    status: data.status || 'processing',
-    progress: data.progress || 50,
-    currentStep: data.message || 'Processing...',
-  };
+export async function getAnalysisStatus(id: string): Promise<AnalysisStatus> {
+  const record = await call('status/' + encodeURIComponent(id));
+  return {id, progress:record.progress, currentStep:record.errorMessage || record.status,
+    status:record.status === 'failed' ? 'error' : record.status === 'processing' ? 'analyzing' : record.status};
 }
 
-/* ── Get Results ─────────────────────────────────────── */
-export async function getAnalysisResults(analysisId: string): Promise<AnalysisResult> {
-  // Extract fileId from analysisId
-  const fileId = analysisId.replace('analysis_', '');
-  const response = await fetch(`${API_BASE}/api/results/${fileId}`);
-
-  if (!response.ok) {
-    throw new Error('Failed to get results: Server returned ' + response.status);
-  }
-
-  return await response.json();
+export function getAnalysisResults(id: string): Promise<AnalysisResult> {
+  return call('results/' + encodeURIComponent(id.replace(/^analysis_/, '')));
 }
-
-export { API_BASE };
